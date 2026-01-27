@@ -51,7 +51,7 @@ func init() {
 	pflag.IntVar(&serverPort, "port", 8080, "Server port")
 	pflag.IntVar(&metricsPort, "metrics-port", 9091, "Metrics port")
 	pflag.StringVar(&storageBackend, "storage-backend", "redis", "Env storage backend: redis")
-	pflag.StringVar(&redisAddr, "redis-addr", "localhost:6379", "Redis address")
+	pflag.StringVar(&redisAddr, "redis-addr", "yq1sc.elasticredis.cloud.shopee.io:11613:6379", "Redis address")
 	pflag.StringVar(&redisUsername, "redis-username", "", "Redis username")
 	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
 	pflag.IntVar(&redisDB, "redis-db", 0, "Redis DB index")
