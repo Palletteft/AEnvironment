@@ -110,7 +110,6 @@ func main() {
 		r.Use(gin.Logger())
 		r.Use(gin.Recovery())
 		r.Use(middleware.MetricsMiddleware(metrics))
-		r.Use(middleware.HealthCheckMiddleware(metrics, healthChecker))
 		r.Use(middleware.TraceMiddleware())
 		// Initialize logger
 		logger := middleware.InitLogger()
