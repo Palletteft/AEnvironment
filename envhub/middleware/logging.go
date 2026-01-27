@@ -36,11 +36,11 @@ func InitLogger() *zap.Logger {
 	fileEncoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
 	// Lumberjack log rotation configuration
 	logWriter := zapcore.AddSync(&lumberjack.Logger{
-		Filename:   "/home/admin/logs/aenvhub-backend.log", // Log file path
-		MaxSize:    100,                                    // Maximum size of each log file (MB)
-		MaxBackups: 30,                                     // Maximum number of old files to retain
-		MaxAge:     0,                                      // Maximum number of days to retain old files (0 means forever)
-		Compress:   false,                                  // Whether to compress old files
+		Filename:   "./log/app.log/info.log", // Log file path
+		MaxSize:    100,                      // Maximum size of each log file (MB)
+		MaxBackups: 30,                       // Maximum number of old files to retain
+		MaxAge:     0,                        // Maximum number of days to retain old files (0 means forever)
+		Compress:   false,                    // Whether to compress old files
 	})
 	// Console output (stdout)
 	consoleDebugging := zapcore.Lock(os.Stdout)
