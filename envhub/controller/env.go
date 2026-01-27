@@ -50,7 +50,7 @@ type EnvExistsResponse struct {
 
 // RegisterEnvRoutes registers routes
 func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
-	envGroup := r.Group("/environment")
+	envGroup := r.Group("/aenvironment")
 	{
 		// Check if EnvName exists
 		envGroup.GET("/:name/:version/exists", ctrl.EnvExists)
