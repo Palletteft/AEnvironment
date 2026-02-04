@@ -53,13 +53,13 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 	// Get environment list
 	r.GET("/env", ctrl.ListEnvs)
 
+	// Create environment
+	r.POST("/env", ctrl.CreateEnv)
+
 	envGroup := r.Group("/env")
 	{
 		// Check if EnvName exists
 		envGroup.GET("/:name/:version/exists", ctrl.EnvExists)
-
-		// Create environment
-		envGroup.POST("/", ctrl.CreateEnv)
 
 		// Update environment
 		envGroup.PUT("/:envName/:version", ctrl.UpdateEnv)
