@@ -41,7 +41,7 @@ type OssConfig struct {
 func LoadOssConfigFromEnv() *OssConfig {
 	config := &OssConfig{
 		Endpoint:  getEnvOrDefault("OSS_ENDPOINT", "https://proxy.uss.s3.sz.shopee.io"),
-		Bucket:    getEnvOrDefault("OSS_BUCKET", "aenvironment"),
+		Bucket:    getEnvOrDefault("OSS_BUCKET", ""),
 		KeyPrefix: getEnvOrDefault("OSS_KEY_PREFIX", "aenv"),
 		Region:    getEnvOrDefault("OSS_REGION", "default"),
 		AccessKey: getEnvOrDefault("OSS_ACCESS_KEY_ID", "50074957"),
