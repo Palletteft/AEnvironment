@@ -23,7 +23,7 @@ type DockerEnvInstanceService struct {
 }
 
 func NewDockerEnvInstanceService() EnvInstanceService {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation(), client.WithHost("tcp://10.130.44.146:2375"))
 	if err != nil {
 		log.Fatal(err)
 		//return nil, fmt.Errorf("failed to create docker client: %v", err)
