@@ -81,6 +81,7 @@ class EnvInstance(BaseModel):
     created_at: str = Field(description="Creation time")
     updated_at: str = Field(description="Update time")
     ip: Optional[str] = Field(None, description="Instance IP")
+    port: Optional[str] = Field(None, description="Mapped host port for local docker")
 
 
 class EnvInstanceCreateRequest(BaseModel):

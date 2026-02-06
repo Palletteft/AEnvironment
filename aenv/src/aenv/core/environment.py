@@ -146,11 +146,11 @@ class Environment:
             aenv_url = self.dummy_instance_ip or os.getenv(
                 "AENV_SYSTEM_URL", "http://localhost"
             )
-        self.aenv_control_url = make_mcp_url(aenv_url, 8080)
-        self.aenv_data_url = make_mcp_url(aenv_url, 8081, "/mcp")
-        self.aenv_health_url = make_mcp_url(aenv_url, 8081, "/health")
-        self.aenv_reward_url = make_mcp_url(aenv_url, 8081, "/task/reward")
-        self.aenv_functions_base_url = make_mcp_url(aenv_url, 8081, "/functions")
+        self.aenv_control_url = make_mcp_url(aenv_url, "8080")
+        self.aenv_data_url = make_mcp_url(aenv_url, "8081", "/mcp")
+        self.aenv_health_url = make_mcp_url(aenv_url, "8081", "/health")
+        self.aenv_reward_url = make_mcp_url(aenv_url, "8081", "/task/reward")
+        self.aenv_functions_base_url = make_mcp_url(aenv_url, "8081", "/functions")
         self.proxy_headers = {}
         self.timeout = timeout
         self._startup_timeout = startup_timeout
@@ -713,8 +713,9 @@ class Environment:
             f"{self._log_prefix()} Waiting for environment {self.env_name} to be healthy..."
         )
         try:
+            instance_port = self._instance.port if self._instance.port else "8081"
             self.proxy_headers = {
-                "AEnvCore-MCPProxy-URL": make_mcp_url(self._instance.ip, 8081),
+                "AEnvCore-MCPProxy-URL": make_mcp_url(self._instance.ip, instance_port),
                 "AEnvCore-EnvInstance-ID": self._instance.id,
             }
 
