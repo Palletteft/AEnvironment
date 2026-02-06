@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,25 +16,53 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
+	"github.com/docker/go-connections/nat"
 )
 
 type DockerEnvInstanceService struct {
 	dockerClient *client.Client
 	instances    map[string]*models.EnvInstance
 	mu           sync.RWMutex
+	dockerHost   string
 }
 
 func NewDockerEnvInstanceService() EnvInstanceService {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation(), client.WithHost("tcp://10.130.44.146:2375"))
+	//client.WithHost("tcp://10.130.44.146:2375")
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		log.Fatal(err)
 		//return nil, fmt.Errorf("failed to create docker client: %v", err)
 	}
 
+	dockerHost := getDockerHost()
+	log.Printf("Docker host IP: %s", dockerHost)
+
 	return &DockerEnvInstanceService{
 		dockerClient: cli,
 		instances:    make(map[string]*models.EnvInstance),
+		dockerHost:   dockerHost,
 	}
+}
+
+func getDockerHost() string {
+	dockerHost := os.Getenv("DOCKER_HOST")
+	if dockerHost == "" {
+		return "127.0.0.1"
+	}
+
+	if strings.HasPrefix(dockerHost, "tcp://") {
+		host := strings.TrimPrefix(dockerHost, "tcp://")
+		if idx := strings.Index(host, ":"); idx != -1 {
+			return host[:idx]
+		}
+		return host
+	}
+
+	if strings.HasPrefix(dockerHost, "unix://") || strings.HasPrefix(dockerHost, "/") {
+		return "127.0.0.1"
+	}
+
+	return "127.0.0.1"
 }
 
 func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error) {
@@ -47,10 +77,21 @@ func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.
 
 	config := &container.Config{
 		Image: image,
+		ExposedPorts: nat.PortSet{
+			"8081/tcp": struct{}{},
+		},
 	}
 
 	hostConfig := &container.HostConfig{
 		AutoRemove: false,
+		PortBindings: nat.PortMap{
+			"8081/tcp": []nat.PortBinding{
+				{
+					HostIP:   "0.0.0.0",
+					HostPort: "0",
+				},
+			},
+		},
 	}
 
 	memory := req.GetMemory()
@@ -96,9 +137,11 @@ func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.
 		}
 	}
 
-	accessIP := containerIP
-	if accessIP == "" {
-		accessIP = "127.0.0.1"
+	accessIP := d.dockerHost
+
+	hostPort := ""
+	if ports, ok := containerJSON.NetworkSettings.Ports["8081/tcp"]; ok && len(ports) > 0 {
+		hostPort = ports[0].HostPort
 	}
 
 	instance := models.NewEnvInstanceWithStatus(
@@ -106,14 +149,15 @@ func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.
 		req,
 		models.EnvInstanceStatusRunning,
 		accessIP,
+		hostPort,
 	)
 
 	d.mu.Lock()
 	d.instances[resp.ID] = instance
 	d.mu.Unlock()
 
-	log.Printf("Created container %s (ID: %s) with image %s\n  Container IP: %s\n  Access IP: %s\n  Access URL: http://%s:8081",
-		containerName, resp.ID, image, containerIP, accessIP, accessIP)
+	log.Printf("Created container %s (ID: %s) with image %s\n  Container IP: %s\n  Docker Host IP: %s\n  Host Port: %s\n  Access URL: http://%s:%s",
+		containerName, resp.ID, image, containerIP, accessIP, hostPort, accessIP, hostPort)
 
 	return instance, nil
 }
