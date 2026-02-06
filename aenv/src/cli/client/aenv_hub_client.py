@@ -110,7 +110,8 @@ class AEnvHubClient:
             verify_ssl: Whether to verify SSL certificates
             user_agent: User agent string
         """
-        self.base_url = base_url.rstrip("/")
+        # Ensure base_url ends with / for proper urljoin behavior
+        self.base_url = base_url.rstrip("/") + "/"
         self.api_key = api_key
         self.timeout = timeout
         self.user_agent = user_agent
