@@ -27,6 +27,16 @@ import (
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
 )
 
+// ========== 接口定义 ==========
+
+// OssService defines the interface for generating presigned URLs
+type OssService interface {
+	// PresignEnv generates a presigned URL for environment storage
+	// env: environment key (e.g., "project-1.0.0")
+	// style: "read" for download, empty for upload
+	PresignEnv(env string, style string) (string, error)
+}
+
 // OssConfig holds OSS configuration
 type OssConfig struct {
 	Endpoint  string

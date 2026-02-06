@@ -20,7 +20,6 @@ package main
 import (
 	"log"
 	"net/http"
-	"runtime"
 	"time"
 
 	"api-service/controller"
@@ -48,8 +47,8 @@ var (
 
 func init() {
 	pflag.StringVar(&scheduleAddr, "schedule-addr", "", "Meta service address (host:port)")
-	pflag.StringVar(&scheduleType, "schedule-type", "k8s", "sandbox service schedule type, currently only 'k8s', 'standard' support")
-	pflag.StringVar(&backendAddr, "backend-addr", "", "backend service address (host:port)")
+	pflag.StringVar(&scheduleType, "schedule-type", "local", "sandbox service schedule type, currently only 'k8s', 'standard' support")
+	pflag.StringVar(&backendAddr, "backend-addr", "https://compass.llm.test.shopee.io/aenv-envhub/", "backend service address (host:port)")
 
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
@@ -105,6 +104,8 @@ func main() {
 		scheduleClient = service.NewEnvInstanceClient(scheduleAddr)
 	case "faas":
 		scheduleClient = service.NewFaaSClient(scheduleAddr)
+	case "local":
+		scheduleClient = service.NewDockerEnvInstanceService()
 	default:
 		log.Fatalf("unsupported schedule type: %v", scheduleType)
 	}
@@ -137,7 +138,7 @@ func main() {
 	mainRouter.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	// MCP dedicated routing engine
-	mcpLogger := middleware.InitLogger("/home/admin/logs/api-service-mcp.log")
+	mcpLogger := middleware.InitLogger("./logs/api-service-mcp.log")
 	mcpRouter := gin.Default()
 	mcpRouter.Use(middleware.LoggingMiddleware(mcpLogger))
 	mcpGroup := mcpRouter.Group("/")
@@ -146,9 +147,7 @@ func main() {
 	// Start two services
 	go func() {
 		port := ":8080"
-		if runtime.GOOS != "linux" {
-			port = ":8070"
-		}
+		log.Printf("main-router listening on port %s", port)
 		if err := mainRouter.Run(port); err != nil {
 			log.Fatalf("Failed to start main server: %v", err)
 		}

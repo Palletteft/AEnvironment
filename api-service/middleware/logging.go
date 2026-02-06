@@ -17,11 +17,10 @@ limitations under the License.
 package middleware
 
 import (
-	"api-service/constants"
 	"bytes"
 	"io"
-	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,8 +32,14 @@ import (
 // InitLogger initializes zap logger with log rotation
 func InitLogger(logPath string) *zap.Logger {
 	if logPath == "" {
-		logPath = "/home/admin/logs/api-service.log"
+		logPath = "./logs/api-service.log"
 	}
+
+	logDir := filepath.Dir(logPath)
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		logPath = "./api-service.log"
+	}
+
 	// Console encoder
 	consoleEncoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
 	// File encoder (JSON format)
@@ -115,14 +120,17 @@ func LoggingMiddleware(logger *zap.Logger) gin.HandlerFunc {
 		statusCode := c.Writer.Status()
 
 		// log redirect forward pod name and ip
-		safeHeaders := http.Header{}
-		safeHeaders.Set(constants.HeaderMCPServerURL, c.Request.Header.Get(constants.HeaderMCPServerURL))
-		safeHeaders.Set(constants.HeaderEnvInstanceID, c.Request.Header.Get(constants.HeaderEnvInstanceID))
+		allHeaders := make(map[string]string)
+		for name, values := range c.Request.Header {
+			if len(values) > 0 {
+				allHeaders[name] = values[0]
+			}
+		}
 		// Log
 		fields := []zap.Field{
 			zap.String("method", c.Request.Method),
 			zap.String("path", c.Request.URL.Path),
-			zap.Any("header", safeHeaders),
+			zap.Any("headers", allHeaders),
 			zap.Int("status", statusCode),
 			zap.Duration("latency", latency),
 			zap.String("client_ip", c.ClientIP()),
@@ -134,8 +142,13 @@ func LoggingMiddleware(logger *zap.Logger) gin.HandlerFunc {
 		}
 
 		// Add response body (if exists)
-		if blw.body.Len() > 0 {
-			fields = append(fields, zap.String("response_body", blw.body.String()))
+		respBody := blw.body.String()
+		if len(respBody) > 0 {
+			const maxRespLen = 2000
+			if len(respBody) > maxRespLen {
+				respBody = respBody[:maxRespLen] + "...(truncated)"
+			}
+			fields = append(fields, zap.String("response_body", respBody))
 		}
 
 		// Log error information (if any)

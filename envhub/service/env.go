@@ -62,6 +62,8 @@ func NewOssStorage(config *OssConfig) (*OssStorage, error) {
 	}, nil
 }
 
+// PresignEnv generates a presigned URL for environment storage
+// Implements OssService interface
 func (oss *OssStorage) PresignEnv(env string, style string) (string, error) {
 	if oss == nil {
 		return "", fmt.Errorf("OSS storage is not configured")
