@@ -52,10 +52,10 @@ class CLIConfig:
                     "socket": "unix:///var/run/docker.sock",
                 },
                 "registry": {
-                    "host": "docker.io",
-                    "username": "",
-                    "password": "",
-                    "namespace": "aenv",
+                    "host": "harbor.test.shopeemobile.com",
+                    "username": "xi.wangwx",
+                    "password": "WU463z3HSbgg",
+                    "namespace": "ai-infra"
                 },
             }
         if self.storage_config is None:
@@ -73,7 +73,7 @@ class CLIConfig:
 
         if self.hub_config is None:
             self.hub_config = {
-                "hub_backend": "https://localhost:8080",
+                "hub_backend": "https://compass.llm.test.shopee.io/aenv-envhub/",
                 "api_key": "",
                 "timeout": 30,
             }
