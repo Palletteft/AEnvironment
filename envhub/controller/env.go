@@ -30,11 +30,11 @@ import (
 
 type EnvController struct {
 	storage    service.EnvStorage
-	ossStorage *service.OssStorage
+	ossStorage service.OssService
 	ciTrigger  service.CITrigger
 }
 
-func NewEnvController(storage service.EnvStorage, ossStorage *service.OssStorage, ciTrigger service.CITrigger) *EnvController {
+func NewEnvController(storage service.EnvStorage, ossStorage service.OssService, ciTrigger service.CITrigger) *EnvController {
 	return &EnvController{
 		storage:    storage,
 		ossStorage: ossStorage,
@@ -355,15 +355,15 @@ func (ctrl *EnvController) PresignEnv(c *gin.Context) {
 	}
 	name := c.Param("name")
 	version := c.Param("version")
-	style := c.Query("style")
+	//style := c.Query("style")
 
 	key := fmt.Sprintf("%s-%s", name, version)
-	url, err := ctrl.ossStorage.PresignEnv(key, style)
-	if err != nil {
-		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	models.JSONSuccess(c, url)
+	//url, err := ctrl.ossStorage.PresignEnv(key, style)
+	//if err != nil {
+	//	models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+	//	return
+	//}
+	models.JSONSuccess(c, key)
 }
 
 func (ctrl *EnvController) AciCallback(c *gin.Context) {

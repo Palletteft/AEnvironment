@@ -47,7 +47,7 @@ type OssStorage struct {
 	config *OssConfig
 }
 
-func NewOssStorage(config *OssConfig) (*OssStorage, error) {
+func NewOssStorage(config *OssConfig) (OssService, error) {
 	// If OSS is not configured, return nil without error
 	if !IsOssConfigured(config) {
 		return nil, nil
