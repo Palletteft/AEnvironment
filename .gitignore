@@ -127,3 +127,4 @@ output/
 ## local build
 .cache
 .bash_history
+/envhub/log/
