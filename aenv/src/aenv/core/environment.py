@@ -144,13 +144,29 @@ class Environment:
 
         if not aenv_url:
             aenv_url = self.dummy_instance_ip or os.getenv(
-                "AENV_SYSTEM_URL", "http://localhost"
+                "AENV_SYSTEM_URL", "https://compass.llm.test.shopee.io/aenv-api-service/"
             )
-        self.aenv_control_url = make_mcp_url(aenv_url, "8080")
-        self.aenv_data_url = make_mcp_url(aenv_url, "8081", "/mcp")
-        self.aenv_health_url = make_mcp_url(aenv_url, "8081", "/health")
-        self.aenv_reward_url = make_mcp_url(aenv_url, "8081", "/task/reward")
-        self.aenv_functions_base_url = make_mcp_url(aenv_url, "8081", "/functions")
+        
+        # 判断是否使用 dummy_instance_ip（本地测试模式）
+        if self.dummy_instance_ip:
+            # 本地测试模式：使用 make_mcp_url 构建带端口的 URL
+            self.aenv_control_url = make_mcp_url(aenv_url, "8080")
+            self.aenv_data_url = make_mcp_url(aenv_url, "8081", "/mcp")
+            self.aenv_health_url = make_mcp_url(aenv_url, "8081", "/health")
+            self.aenv_reward_url = make_mcp_url(aenv_url, "8081", "/task/reward")
+            self.aenv_functions_base_url = make_mcp_url(aenv_url, "8081", "/functions")
+        else:
+            # 生产环境模式：使用域名路径，不带端口号
+            # 8080 端口的调用使用 aenv-api-service
+            base_url_api_service = "https://compass.llm.test.shopee.io/aenv-api-service"
+            self.aenv_control_url = base_url_api_service
+            
+            # 8081 端口的调用使用 aenv-mcp-proxy
+            base_url_mcp_proxy = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"
+            self.aenv_data_url = f"{base_url_mcp_proxy}/mcp"
+            self.aenv_health_url = f"{base_url_mcp_proxy}/health"
+            self.aenv_reward_url = f"{base_url_mcp_proxy}/task/reward"
+            self.aenv_functions_base_url = f"{base_url_mcp_proxy}/functions"
         self.proxy_headers = {}
         self.timeout = timeout
         self._startup_timeout = startup_timeout
