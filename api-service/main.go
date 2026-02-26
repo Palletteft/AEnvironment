@@ -61,7 +61,9 @@ func init() {
 }
 
 func healthChecker(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{})
+	c.JSON(http.StatusOK, gin.H{
+		"status": "healthy",
+	})
 }
 
 func main() {
