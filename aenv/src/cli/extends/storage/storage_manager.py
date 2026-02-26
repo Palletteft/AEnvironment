@@ -116,7 +116,17 @@ class LocalStorage(Storage):
         config = get_config_manager().get_storage_config()
 
         custom = config.get("custom", {})
-        prefix = custom.get("prefix", "/home/aenvs")
+        raw_prefix = custom.get("prefix", "/home/aenvs")
+        
+        default_prefix = str(Path.home() / ".aenv" / "envs")
+        # Ensure prefix is safe and not root directory
+        if raw_prefix in ('', '/', None):
+            prefix = default_prefix
+        else:
+            prefix = str(Path(raw_prefix).expanduser().resolve())
+            # Double check it's not root
+            if prefix == '/':
+                prefix = default_prefix
         infos = context.infos
         name = infos.get("name")
         version = infos.get("version")
