@@ -1,0 +1,226 @@
+{
+	"info": {
+		"_postman_id": "envhub-api-collection",
+		"name": "envhub API",
+		"description": "envhub 环境管理服务 HTTP 接口集合\n\n使用前请设置 baseUrl 变量，默认 http://127.0.0.1:8080",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://127.0.0.1:8080"
+		},
+		{
+			"key": "envName",
+			"value": "myenv"
+		},
+		{
+			"key": "envVersion",
+			"value": "1.0.0"
+		}
+	],
+	"item": [
+		{
+			"name": "Health",
+			"item": [
+				{
+					"name": "健康检查",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/health",
+							"host": ["{{baseUrl}}"],
+							"path": ["health"]
+						},
+						"description": "服务健康检查"
+					}
+				}
+			]
+		},
+		{
+			"name": "Environment",
+			"item": [
+				{
+					"name": "获取环境列表",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env",
+							"host": ["{{baseUrl}}"],
+							"path": ["env"]
+						},
+						"description": "GET /env - 获取所有环境列表"
+					}
+				},
+				{
+					"name": "创建环境",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"{{envName}}\",\n  \"version\": \"{{envVersion}}\",\n  \"tags\": [\"rl\", \"sandbox\"],\n  \"codeUrl\": \"https://git.example.com/repo\",\n  \"status\": \"Init\",\n  \"buildConfig\": {\n    \"type\": \"docker\"\n  },\n  \"deployConfig\": {\n    \"memory\": \"2G\",\n    \"cpu\": \"1C\"\n  },\n  \"artifacts\": []\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env",
+							"host": ["{{baseUrl}}"],
+							"path": ["env"]
+						},
+						"description": "POST /env - 创建新环境"
+					}
+				},
+				{
+					"name": "获取环境详情",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}"]
+						},
+						"description": "GET /env/:name/:version - 根据名称和版本获取环境详情"
+					}
+				},
+				{
+					"name": "检查环境是否存在",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}/exists",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}", "exists"]
+						},
+						"description": "GET /env/:name/:version/exists - 检查环境是否存在"
+					}
+				},
+				{
+					"name": "获取环境状态",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}/status",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}", "status"]
+						},
+						"description": "GET /env/:name/:version/status - 获取环境状态"
+					}
+				},
+				{
+					"name": "更新环境",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"{{envName}}\",\n  \"version\": \"{{envVersion}}\",\n  \"tags\": [\"rl\", \"sandbox\", \"updated\"],\n  \"codeUrl\": \"https://git.example.com/repo\",\n  \"status\": \"Ready\",\n  \"buildConfig\": {\n    \"type\": \"docker\"\n  },\n  \"deployConfig\": {\n    \"memory\": \"4G\",\n    \"cpu\": \"2C\"\n  },\n  \"artifacts\": [\n    {\n      \"id\": \"\",\n      \"type\": \"image\",\n      \"content\": \"myimg:v1\"\n    }\n  ]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}"]
+						},
+						"description": "PUT /env/:name/:version - 更新环境（已发布环境不可更新）"
+					}
+				},
+				{
+					"name": "发布环境",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}/release",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}", "release"]
+						},
+						"description": "POST /env/:name/:version/release - 发布环境"
+					}
+				},
+				{
+					"name": "生成存储签名URL",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}/sign?style=read",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}", "sign"],
+							"query": [
+								{
+									"key": "style",
+									"value": "read",
+									"description": "read 或 空(上传)"
+								}
+							]
+						},
+						"description": "POST /env/:name/:version/sign?style=read - 生成 OSS 预签名 URL，style=read 为读，不传为上传"
+					}
+				},
+				{
+					"name": "ACI 镜像回调",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"image\": \"myregistry/myimg:v1.0\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env/{{envName}}/{{envVersion}}/aci_trigger",
+							"host": ["{{baseUrl}}"],
+							"path": ["env", "{{envName}}", "{{envVersion}}", "aci_trigger"]
+						},
+						"description": "POST /env/:name/:version/aci_trigger - ACI 构建完成后的镜像回调"
+					}
+				}
+			]
+		},
+		{
+			"name": "Datasource",
+			"item": [
+				{
+					"name": "加载数据",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/data?scenario=swe-verify-images&instance=default",
+							"host": ["{{baseUrl}}"],
+							"path": ["data"],
+							"query": [
+								{
+									"key": "scenario",
+									"value": "swe-verify-images"
+								},
+								{
+									"key": "instance",
+									"value": "default"
+								}
+							]
+						},
+						"description": "GET /data?scenario=&instance= - 根据场景和实例加载数据"
+					}
+				}
+			]
+		}
+	]
+}
