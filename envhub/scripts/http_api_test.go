@@ -1,0 +1,232 @@
+// 针对已启动的 envhub 本地服务的 HTTP 接口测试
+// 运行前请确保 envhub 已启动（默认端口 8080）
+// 执行: ENVHUB_BASE_URL=http://127.0.0.1:8080 go test -v -run TestHTTP ./scripts/...
+package scripts
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+)
+
+const defaultBaseURL = "http://127.0.0.1:8080"
+
+func getBaseURL() string {
+	if u := os.Getenv("ENVHUB_BASE_URL"); u != "" {
+		return u
+	}
+	return defaultBaseURL
+}
+
+func httpGet(t *testing.T, path string) (*http.Response, []byte) {
+	url := getBaseURL() + path
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp, buf.Bytes()
+}
+
+func httpPost(t *testing.T, path string, body interface{}) (*http.Response, []byte) {
+	url := getBaseURL() + path
+	var reqBody []byte
+	if body != nil {
+		reqBody, _ = json.Marshal(body)
+	}
+	resp, err := http.Post(url, "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("POST %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp, buf.Bytes()
+}
+
+func httpPut(t *testing.T, path string, body interface{}) (*http.Response, []byte) {
+	url := getBaseURL() + path
+	var reqBody []byte
+	if body != nil {
+		reqBody, _ = json.Marshal(body)
+	}
+	req, _ := http.NewRequest(http.MethodPut, url, bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("PUT %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp, buf.Bytes()
+}
+
+func TestHTTP_Health(t *testing.T) {
+	resp, body := httpGet(t, "/health")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /health status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("GET /health: %d %s", resp.StatusCode, string(body))
+}
+
+func TestHTTP_ListEnvs(t *testing.T) {
+	resp, body := httpGet(t, "/env")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /env status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("GET /env: %d", resp.StatusCode)
+	var r struct {
+		Success bool        `json:"success"`
+		Data    interface{} `json:"data"`
+	}
+	json.Unmarshal(body, &r)
+	if !r.Success {
+		t.Errorf("GET /env success=false")
+	}
+}
+
+func TestHTTP_CreateEnv(t *testing.T) {
+	// 使用时间戳避免重复创建冲突
+	name := fmt.Sprintf("api-test-%d", time.Now().Unix())
+	req := map[string]interface{}{
+		"name":    name,
+		"version": "1.0.0",
+		"tags":    []string{"api-test"},
+		"codeUrl": "https://git.example.com/api-test",
+		"status":  "Init",
+	}
+	resp, body := httpPost(t, "/env", req)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("POST /env status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("POST /env: %d created %s-1.0.0", resp.StatusCode, name)
+
+	// 重复创建应返回 409
+	resp2, _ := httpPost(t, "/env", req)
+	if resp2.StatusCode != http.StatusConflict {
+		t.Errorf("POST /env duplicate expect 409 got %d", resp2.StatusCode)
+	}
+}
+
+func TestHTTP_GetEnvByVersion(t *testing.T) {
+	// 先创建
+	name := fmt.Sprintf("get-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{
+		"name": name, "version": "1.0.0", "codeUrl": "https://git.example.com",
+	})
+
+	resp, body := httpGet(t, fmt.Sprintf("/env/%s/1.0.0", name))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /env/{name}/{version} status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("GET /env/%s/1.0.0: %d", name, resp.StatusCode)
+}
+
+func TestHTTP_EnvExists(t *testing.T) {
+	name := fmt.Sprintf("exists-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0"})
+
+	resp, body := httpGet(t, fmt.Sprintf("/env/%s/1.0.0/exists", name))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /env/{name}/{version}/exists status=%d", resp.StatusCode)
+	}
+	var r struct {
+		Data struct {
+			Exists bool `json:"exists"`
+		} `json:"data"`
+	}
+	json.Unmarshal(body, &r)
+	if !r.Data.Exists {
+		t.Errorf("env should exist")
+	}
+	t.Logf("GET /env/%s/1.0.0/exists: exists=%v", name, r.Data.Exists)
+
+	// 不存在的 env
+	resp2, body2 := httpGet(t, "/env/nonexist-xxx/9.9.9/exists")
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("GET exists for nonexist status=%d", resp2.StatusCode)
+	}
+	json.Unmarshal(body2, &r)
+	if r.Data.Exists {
+		t.Errorf("nonexist env should have exists=false")
+	}
+}
+
+func TestHTTP_GetEnvStatus(t *testing.T) {
+	name := fmt.Sprintf("status-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0", "status": "Ready"})
+
+	resp, body := httpGet(t, fmt.Sprintf("/env/%s/1.0.0/status", name))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /env/{name}/{version}/status status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("GET /env/%s/1.0.0/status: %s", name, string(body))
+}
+
+func TestHTTP_UpdateEnv(t *testing.T) {
+	name := fmt.Sprintf("update-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{
+		"name": name, "version": "1.0.0", "tags": []string{"a"},
+	})
+
+	req := map[string]interface{}{
+		"name": name, "version": "1.0.0",
+		"tags": []string{"a", "b"},
+		"deployConfig": map[string]interface{}{"memory": "4G"},
+	}
+	resp, body := httpPut(t, fmt.Sprintf("/env/%s/1.0.0", name), req)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("PUT /env/{name}/{version} status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("PUT /env/%s/1.0.0: %d", name, resp.StatusCode)
+}
+
+func TestHTTP_ReleaseEnv(t *testing.T) {
+	name := fmt.Sprintf("release-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0"})
+
+	resp, body := httpPost(t, fmt.Sprintf("/env/%s/1.0.0/release", name), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("POST /env/{name}/{version}/release status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("POST /env/%s/1.0.0/release: %d", name, resp.StatusCode)
+
+	// 重复 release 应返回 403
+	resp2, _ := httpPost(t, fmt.Sprintf("/env/%s/1.0.0/release", name), nil)
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Errorf("POST release again expect 403 got %d", resp2.StatusCode)
+	}
+}
+
+func TestHTTP_AciCallback(t *testing.T) {
+	name := fmt.Sprintf("aci-test-%d", time.Now().Unix())
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0"})
+
+	req := map[string]string{"image": "myimg:v1"}
+	resp, body := httpPost(t, fmt.Sprintf("/env/%s/1.0.0/aci_trigger", name), req)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("POST /env/{name}/{version}/aci_trigger status=%d body=%s", resp.StatusCode, string(body))
+	}
+	t.Logf("POST /env/%s/1.0.0/aci_trigger: %d", name, resp.StatusCode)
+}
+
+func TestHTTP_GetEnvNotFound(t *testing.T) {
+	resp, _ := httpGet(t, "/env/nonexist-env/9.9.9")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET nonexist env expect 404 got %d", resp.StatusCode)
+	}
+}
+
+func TestHTTP_DataLoad(t *testing.T) {
+	resp, body := httpGet(t, "/data?scenario=swe-verify-images&instance=default")
+	// 可能 200 或 400（取决于 datasource 配置）
+	t.Logf("GET /data: %d %s", resp.StatusCode, string(body))
+}

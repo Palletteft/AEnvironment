@@ -18,8 +18,12 @@ package main
 
 import (
 	"envhub/clients"
+	"envhub/config"
+	"envhub/constant"
+	"envhub/dal"
+	log "envhub/logger"
+	"envhub/tracing"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 
@@ -50,7 +54,7 @@ var (
 func init() {
 	pflag.IntVar(&serverPort, "port", 8080, "Server port")
 	pflag.IntVar(&metricsPort, "metrics-port", 9091, "Metrics port")
-	pflag.StringVar(&storageBackend, "storage-backend", "redis", "Env storage backend: redis")
+	pflag.StringVar(&storageBackend, "storage-backend", "mysql", "Env storage backend: mysql, redis")
 	pflag.StringVar(&redisAddr, "redis-addr", "yq1sc.elasticredis.cloud.shopee.io:11613", "Redis address")
 	pflag.StringVar(&redisUsername, "redis-username", "", "Redis username")
 	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
@@ -64,6 +68,20 @@ func main() {
 	// Parse command line arguments
 	pflag.Parse()
 
+	err := log.InitLoggerWithFile(constant.LogFilePath)
+	if err != nil {
+		panic(err)
+	}
+	tracing.Init()
+
+	config.Init()
+	err = dal.Init()
+	if err != nil {
+		panic(err)
+	}
+
+	//dao.Init()
+
 	// Initialize monitoring metrics
 	metrics := models.NewMetrics()
 	metricsController := controller.NewMetricsController(metrics)
@@ -71,7 +89,7 @@ func main() {
 	// Initialize storage service
 	envStorage, err := newEnvStorage(storageBackend)
 	if err != nil {
-		log.Fatalf("Failed to initialize env storage: %v", err)
+		log.Errorf("Failed to initialize env storage: %v", err)
 	}
 
 	// Initialize health checker
@@ -81,10 +99,10 @@ func main() {
 	ossConfig := service.LoadOssConfigFromEnv()
 	ossStorage, err := service.NewOssStorage(ossConfig)
 	if err != nil {
-		log.Fatalf("Failed to initialize OSS storage: %v", err)
+		log.Errorf("Failed to initialize OSS storage: %v", err)
 	}
 	if ossStorage == nil {
-		log.Printf("OSS storage is not configured, OSS-related features will be disabled")
+		log.Errorf("OSS storage is not configured, OSS-related features will be disabled")
 	}
 
 	var ciTrigger service.CITrigger
@@ -115,7 +133,7 @@ func main() {
 		logger := middleware.InitLogger()
 		defer func() {
 			if err := logger.Sync(); err != nil {
-				log.Printf("Failed to sync logger: %v", err)
+				log.Infof("Failed to sync logger: %v", err)
 			}
 		}()
 		r.Use(middleware.LoggingMiddleware(logger))
@@ -131,9 +149,9 @@ func main() {
 
 		// Start main server
 		addr := fmt.Sprintf(":%d", serverPort)
-		log.Printf("Starting main server on %s with storageBackend %s", addr, storageBackend)
+		log.Infof("Starting main server on %s with storageBackend %s", addr, storageBackend)
 		if err := r.Run(addr); err != nil {
-			log.Fatalf("Failed to start main server: %v", err)
+			log.Errorf("Failed to start main server: %v", err)
 		}
 	}()
 
@@ -153,9 +171,9 @@ func main() {
 		})
 
 		metricsAddr := fmt.Sprintf(":%d", metricsPort)
-		log.Printf("Starting metrics server on %s", metricsAddr)
+		log.Infof("Starting metrics server on %s", metricsAddr)
 		if err := mr.Run(metricsAddr); err != nil {
-			log.Fatalf("Failed to start metrics server: %v", err)
+			log.Errorf("Failed to start metrics server: %v", err)
 		}
 	}()
 
@@ -165,7 +183,9 @@ func main() {
 
 func newEnvStorage(backend string) (service.EnvStorage, error) {
 	switch strings.ToLower(backend) {
-	case "", "redis":
+	case "", "mysql":
+		return service.NewMySQLEnvStorage()
+	case "redis":
 		return service.NewRedisEnvStorage(service.RedisEnvStorageOptions{
 			Addr:      redisAddr,
 			Username:  redisUsername,
@@ -174,6 +194,6 @@ func newEnvStorage(backend string) (service.EnvStorage, error) {
 			KeyPrefix: redisKeyPrefix,
 		})
 	default:
-		return nil, fmt.Errorf("unsupported storage backend %s, only redis is supported", backend)
+		return nil, fmt.Errorf("unsupported storage backend %s, only mysql and redis are supported", backend)
 	}
 }
