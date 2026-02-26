@@ -276,7 +276,38 @@ func parseMemory(memStr string) (int64, error) {
 	var multiplier int64 = 1
 	numStr := memStr
 
-	if len(memStr) > 0 {
+	if len(memStr) >= 2 {
+		suffix := memStr[len(memStr)-2:]
+		switch suffix {
+		case "Gi", "gi", "GI":
+			multiplier = 1024 * 1024 * 1024
+			numStr = memStr[:len(memStr)-2]
+		case "Mi", "mi", "MI":
+			multiplier = 1024 * 1024
+			numStr = memStr[:len(memStr)-2]
+		case "Ki", "ki", "KI":
+			multiplier = 1024
+			numStr = memStr[:len(memStr)-2]
+		default:
+			if len(memStr) > 0 {
+				lastChar := memStr[len(memStr)-1]
+				switch lastChar {
+				case 'G', 'g':
+					multiplier = 1024 * 1024 * 1024
+					numStr = memStr[:len(memStr)-1]
+				case 'M', 'm':
+					multiplier = 1024 * 1024
+					numStr = memStr[:len(memStr)-1]
+				case 'K', 'k':
+					multiplier = 1024
+					numStr = memStr[:len(memStr)-1]
+				case 'B', 'b':
+					multiplier = 1
+					numStr = memStr[:len(memStr)-1]
+				}
+			}
+		}
+	} else if len(memStr) > 0 {
 		lastChar := memStr[len(memStr)-1]
 		switch lastChar {
 		case 'G', 'g':
