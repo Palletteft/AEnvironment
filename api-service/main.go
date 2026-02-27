@@ -140,7 +140,7 @@ func main() {
 	mainRouter.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	// MCP dedicated routing engine
-	mcpLogger := middleware.InitLogger("./logs/api-service-mcp.log")
+	mcpLogger := middleware.InitLogger("./log/api-service-mcp.log")
 	mcpRouter := gin.Default()
 	mcpRouter.Use(middleware.LoggingMiddleware(mcpLogger))
 	mcpGroup := mcpRouter.Group("/")
