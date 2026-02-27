@@ -1,3 +1,13 @@
+
+使用方法
+
+Installation
+```bash
+cd aenv && pip install -e .
+```
+
+---
+
 # AEnv Python SDK
 
 A production-grade Python SDK for managing AI agent tools in containerized environments with MCP protocol support.
