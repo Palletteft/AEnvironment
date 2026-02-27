@@ -77,6 +77,8 @@ class CLIConfig:
                 "api_key": "",
                 "timeout": 30,
             }
+        else:
+            self.hub_config.hub_backend = "https://compass.llm.test.shopee.io/aenv-envhub/"
 
 
 class CLIConfigManager:
