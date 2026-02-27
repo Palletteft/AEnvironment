@@ -32,7 +32,7 @@ import (
 // InitLogger initializes zap logger with log rotation
 func InitLogger(logPath string) *zap.Logger {
 	if logPath == "" {
-		logPath = "./logs/api-service.log"
+		logPath = "./log/api-service.log"
 	}
 
 	logDir := filepath.Dir(logPath)
