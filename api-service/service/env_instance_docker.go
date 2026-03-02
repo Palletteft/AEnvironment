@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +18,11 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
+const (
+	dockerHostIP   = "10.71.0.123"
+	dockerHostPort = "2375"
+)
+
 type DockerEnvInstanceService struct {
 	dockerClient *client.Client
 	instances    map[string]*models.EnvInstance
@@ -28,41 +31,19 @@ type DockerEnvInstanceService struct {
 }
 
 func NewDockerEnvInstanceService() EnvInstanceService {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation(), client.WithHost("tcp://10.71.0.123:2375"))
+	daemonAddr := fmt.Sprintf("tcp://%s:%s", dockerHostIP, dockerHostPort)
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation(), client.WithHost(daemonAddr))
 	if err != nil {
 		log.Fatal(err)
-		//return nil, fmt.Errorf("failed to create docker client: %v", err)
 	}
 
-	dockerHost := getDockerHost()
-	log.Printf("Docker host IP: %s", dockerHost)
+	log.Printf("Docker host addr: %s", daemonAddr)
 
 	return &DockerEnvInstanceService{
 		dockerClient: cli,
 		instances:    make(map[string]*models.EnvInstance),
-		dockerHost:   dockerHost,
+		dockerHost:   dockerHostIP,
 	}
-}
-
-func getDockerHost() string {
-	dockerHost := os.Getenv("DOCKER_HOST")
-	if dockerHost == "" {
-		return "127.0.0.1"
-	}
-
-	if strings.HasPrefix(dockerHost, "tcp://") {
-		host := strings.TrimPrefix(dockerHost, "tcp://")
-		if idx := strings.Index(host, ":"); idx != -1 {
-			return host[:idx]
-		}
-		return host
-	}
-
-	if strings.HasPrefix(dockerHost, "unix://") || strings.HasPrefix(dockerHost, "/") {
-		return "127.0.0.1"
-	}
-
-	return "127.0.0.1"
 }
 
 func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error) {
