@@ -71,7 +71,8 @@ func main() {
 
 	// Main routing engine
 	gin.SetMode(gin.ReleaseMode)
-	mainRouter := gin.Default()
+	mainRouter := gin.New()
+	mainRouter.Use(gin.Recovery())
 
 	// Register global metrics middleware
 	mainRouter.Use(middleware.MetricsMiddleware())
@@ -141,7 +142,8 @@ func main() {
 
 	// MCP dedicated routing engine
 	mcpLogger := middleware.InitLogger("./log/api-service-mcp.log")
-	mcpRouter := gin.Default()
+	mcpRouter := gin.New()
+	mcpRouter.Use(gin.Recovery())
 	mcpRouter.Use(middleware.LoggingMiddleware(mcpLogger))
 	mcpGroup := mcpRouter.Group("/")
 	controller.NewMCPGateway(mcpGroup)

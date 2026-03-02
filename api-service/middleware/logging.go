@@ -25,9 +25,45 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"go.uber.org/zap/buffer"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
+
+var bufPool = buffer.NewPool()
+
+// pipeEncoder wraps a zapcore.Encoder to produce pipe-separated log lines:
+// timestamp|LEVEL|caller|message[|json_fields]
+type pipeEncoder struct {
+	zapcore.Encoder
+}
+
+func (e *pipeEncoder) Clone() zapcore.Encoder {
+	return &pipeEncoder{e.Encoder.Clone()}
+}
+
+func (e *pipeEncoder) EncodeEntry(entry zapcore.Entry, fields []zapcore.Field) (*buffer.Buffer, error) {
+	buf := bufPool.Get()
+	buf.AppendString(entry.Time.Format("2006-01-02T15:04:05.000Z07:00"))
+	buf.AppendByte('|')
+	buf.AppendString(entry.Level.CapitalString())
+	buf.AppendByte('|')
+	if entry.Caller.Defined {
+		buf.AppendString(entry.Caller.TrimmedPath())
+	}
+	buf.AppendByte('|')
+	buf.AppendString(entry.Message)
+	if len(fields) > 0 {
+		inner, err := e.Encoder.EncodeEntry(zapcore.Entry{}, fields)
+		if err == nil {
+			buf.AppendByte('|')
+			buf.AppendString(inner.String())
+			inner.Free()
+		}
+	}
+	buf.AppendByte('\n')
+	return buf, nil
+}
 
 // InitLogger initializes zap logger with log rotation
 func InitLogger(logPath string) *zap.Logger {
@@ -40,29 +76,31 @@ func InitLogger(logPath string) *zap.Logger {
 		logPath = "./api-service.log"
 	}
 
-	// Console encoder
-	consoleEncoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
-	// File encoder (JSON format)
-	fileEncoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
-	// Lumberjack log rotation configuration
+	encoderCfg := zapcore.EncoderConfig{
+		MessageKey:     "msg",
+		LevelKey:       "level",
+		TimeKey:        "time",
+		CallerKey:      "caller",
+		EncodeLevel:    zapcore.CapitalLevelEncoder,
+		EncodeTime:     zapcore.ISO8601TimeEncoder,
+		EncodeDuration: zapcore.StringDurationEncoder,
+		EncodeCaller:   zapcore.ShortCallerEncoder,
+	}
+	encoder := &pipeEncoder{zapcore.NewJSONEncoder(encoderCfg)}
+
 	logWriter := zapcore.AddSync(&lumberjack.Logger{
-		Filename:   logPath, // Log file path
-		MaxSize:    100,     // Maximum size of each log file (MB)
-		MaxBackups: 30,      // Maximum number of old files to retain
-		MaxAge:     0,       // Maximum age of old files in days (0 means permanent)
-		Compress:   false,   // Whether to compress old files
+		Filename:   logPath,
+		MaxSize:    100,
+		MaxBackups: 30,
+		MaxAge:     0,
+		Compress:   false,
 	})
-	// Console output (stdout)
 	consoleDebugging := zapcore.Lock(os.Stdout)
-	consoleEncoderConfig := zap.NewDevelopmentEncoderConfig()
-	consoleEncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
-	consoleCore := zapcore.NewCore(consoleEncoder, consoleDebugging, zapcore.DebugLevel)
-	// File output
-	fileCore := zapcore.NewCore(fileEncoder, logWriter, zapcore.DebugLevel)
-	// Merge multiple cores (dual write)
-	core := zapcore.NewTee(consoleCore, fileCore)
-	logger := zap.New(core, zap.AddCaller(), zap.Development())
-	return logger
+	core := zapcore.NewTee(
+		zapcore.NewCore(encoder, consoleDebugging, zapcore.DebugLevel),
+		zapcore.NewCore(encoder.Clone(), logWriter, zapcore.DebugLevel),
+	)
+	return zap.New(core, zap.AddCaller())
 }
 
 // ResponseWriter is a custom ResponseWriter for capturing response body
