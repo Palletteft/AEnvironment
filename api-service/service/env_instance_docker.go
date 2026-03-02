@@ -4,6 +4,7 @@ import (
 	"api-service/models"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -70,6 +71,22 @@ func (d *DockerEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.
 	image := req.GetImage()
 	if image == "" {
 		return nil, fmt.Errorf("no docker image found in env artifacts")
+	}
+
+	// Always try to pull the latest image to ensure it's available
+	// This mimics 'docker run' behavior which auto-pulls missing images
+	log.Printf("Pulling image %s to ensure it's available...", image)
+	pullReader, err := d.dockerClient.ImagePull(ctx, image, types.ImagePullOptions{
+		Platform: "linux/amd64",
+	})
+	if err != nil {
+		// If pull fails, try to use local image (might already exist)
+		log.Printf("Warning: failed to pull image %s: %v, will try to use local image", image, err)
+	} else {
+		defer pullReader.Close()
+		// Silently consume the pull output (avoid cluttering logs)
+		io.Copy(io.Discard, pullReader)
+		log.Printf("Successfully pulled image %s", image)
 	}
 
 	containerName := fmt.Sprintf("aenv-%s-%d", req.Name, time.Now().Unix())
