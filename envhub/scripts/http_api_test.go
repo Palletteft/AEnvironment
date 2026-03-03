@@ -91,6 +91,55 @@ func TestHTTP_ListEnvs(t *testing.T) {
 	if !r.Success {
 		t.Errorf("GET /env success=false")
 	}
+	t.Logf("GET /env response: %s", string(body))
+}
+
+// TestHTTP_ListEnvs_WithVersions 验证按 name 分组：最新版本 + versions 列表
+func TestHTTP_ListEnvs_WithVersions(t *testing.T) {
+	name := fmt.Sprintf("list-versions-test-%d", time.Now().Unix())
+	// 创建 1.0.0 和 2.0.0 两个版本
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0", "codeUrl": "https://git.example.com"})
+	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "2.0.0", "codeUrl": "https://git.example.com"})
+
+	resp, body := httpGet(t, "/env")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /env status=%d", resp.StatusCode)
+	}
+	var r struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			Name     string   `json:"name"`
+			Version  string   `json:"version"`
+			Versions []string `json:"versions"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if !r.Success {
+		t.Fatal("success=false")
+	}
+	var found *struct {
+		Name     string   `json:"name"`
+		Version  string   `json:"version"`
+		Versions []string `json:"versions"`
+	}
+	for i := range r.Data {
+		if r.Data[i].Name == name {
+			found = &r.Data[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("env %s not found in list", name)
+	}
+	if found.Version != "2.0.0" {
+		t.Errorf("latest version want 2.0.0, got %s", found.Version)
+	}
+	if len(found.Versions) != 2 {
+		t.Errorf("versions count want 2, got %d: %v", len(found.Versions), found.Versions)
+	}
+	t.Logf("GET /env 验证通过: name=%s latest=%s versions=%v", name, found.Version, found.Versions)
 }
 
 func TestHTTP_CreateEnv(t *testing.T) {

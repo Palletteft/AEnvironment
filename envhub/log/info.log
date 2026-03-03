@@ -2,3 +2,9 @@
 2026-02-26T14:47:49.346+08:00|INFO|log.go:63|-|Starting metrics server on :9091
 2026-02-26T15:12:05.655+08:00|INFO|log.go:63|-|Starting main server on :8080 with storageBackend mysql
 2026-02-26T15:12:05.655+08:00|INFO|log.go:63|-|Starting metrics server on :9091
+2026-03-03T16:13:11.959+08:00|INFO|log.go:63|-|Starting main server on :8080 with storageBackend mysql
+2026-03-03T16:13:11.959+08:00|INFO|log.go:63|-|Starting metrics server on :9091
+2026-03-03T16:32:32.035+08:00|INFO|log.go:63|-|Starting metrics server on :9091
+2026-03-03T16:32:32.035+08:00|INFO|log.go:63|-|Starting main server on :8080 with storageBackend mysql
+2026-03-03T16:36:34.480+08:00|INFO|log.go:63|-|Starting main server on :8080 with storageBackend mysql
+2026-03-03T16:36:34.480+08:00|INFO|log.go:63|-|Starting metrics server on :9091

@@ -1,0 +1,1146 @@
+{
+	"info": {
+		"_postman_id": "api-service-api-collection",
+		"name": "api-service API",
+		"description": "api-service 环境实例与服务管理 HTTP 接口集合\n\n使用前请设置以下变量：\n- baseUrl：主 API 地址（默认 http://127.0.0.1:8080）\n- mcpBaseUrl：MCP 网关地址（默认 http://127.0.0.1:8081）\n- authToken：认证令牌\n- envName：环境名称（格式 name@version）\n- instanceId：实例 ID\n- serviceId：服务 ID",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://127.0.0.1:8080"
+		},
+		{
+			"key": "mcpBaseUrl",
+			"value": "http://127.0.0.1:8081"
+		},
+		{
+			"key": "authToken",
+			"value": "your-token-here"
+		},
+		{
+			"key": "envName",
+			"value": "myenv@1.0.0"
+		},
+		{
+			"key": "instanceId",
+			"value": "instance-id-here"
+		},
+		{
+			"key": "serviceId",
+			"value": "service-id-here"
+		},
+		{
+			"key": "mcpServerUrl",
+			"value": "http://localhost:3000"
+		},
+		{
+			"key": "instanceIp",
+			"value": ""
+		},
+		{
+			"key": "instancePort",
+			"value": "8081"
+		},
+		{
+			"key": "mcpProxyUrl",
+			"value": ""
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "{{authToken}}",
+				"type": "string"
+			}
+		]
+	},
+	"item": [
+		{
+			"name": "E2E Workflow (参考 aenv Python SDK)",
+			"description": "完整端到端工作流测试，模拟 Python SDK 的调用链：\n\n```python\nenv = Environment(env_name=\"project@1.6.0\", ttl=\"60m\")\ntools = await env.list_tools()\nresult = await env.call_tool(\"project@1.5.0/search\", {\"url\": \"e2\"})\nprint(await env.call_function(\"http_test\", {}))\n```\n\n请使用 Postman Collection Runner 按顺序执行，每步会自动提取变量供下一步使用。",
+			"item": [
+				{
+					"name": "Step 1: 创建环境实例 (Environment.__init__ + initialize)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('创建实例成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.success).to.be.true;",
+									"    pm.expect(jsonData.data).to.have.property('id');",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    var data = jsonData.data;",
+									"    if (data) {",
+									"        pm.collectionVariables.set('instanceId', data.id);",
+									"        console.log('instanceId: ' + data.id);",
+									"",
+									"        if (data.ip) {",
+									"            pm.collectionVariables.set('instanceIp', data.ip);",
+									"            var port = data.port || '8081';",
+									"            pm.collectionVariables.set('instancePort', port);",
+									"            var proxyUrl = 'http://' + data.ip + ':' + port;",
+									"            pm.collectionVariables.set('mcpProxyUrl', proxyUrl);",
+									"            console.log('mcpProxyUrl: ' + proxyUrl);",
+									"        }",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"project@1.6.0\",\n  \"datasource\": \"\",\n  \"environment_variables\": {\n    \"envNAME\": \"project\",\n    \"envversion\": \"1.6.0\"\n  },\n  \"arguments\": [],\n  \"ttl\": \"60m\",\n  \"owner\": \"\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "对应 Python 代码：\n```python\nenv = Environment(env_name=\"project@1.6.0\", ttl=\"60m\")\n```\n\nSDK 内部调用 POST /env-instance 创建实例。\n成功后自动提取 instanceId、instanceIp、mcpProxyUrl 供后续步骤使用。"
+					}
+				},
+				{
+					"name": "Step 2: 轮询实例状态 (wait_for_ready)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('查询实例成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.success).to.be.true;",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    var data = jsonData.data;",
+									"    if (data) {",
+									"        var status = data.status;",
+									"        console.log('实例状态: ' + status);",
+									"",
+									"        if (data.ip && data.ip !== '') {",
+									"            pm.collectionVariables.set('instanceIp', data.ip);",
+									"            var port = data.port || '8081';",
+									"            pm.collectionVariables.set('instancePort', port);",
+									"            var proxyUrl = 'http://' + data.ip + ':' + port;",
+									"            pm.collectionVariables.set('mcpProxyUrl', proxyUrl);",
+									"            console.log('mcpProxyUrl 已更新: ' + proxyUrl);",
+									"        }",
+									"",
+									"        pm.test('实例状态为 Running', function() {",
+									"            pm.expect(status).to.eql('Running');",
+									"        });",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "{{instanceId}}"]
+						},
+						"description": "对应 SDK 内部 wait_for_ready() 方法：轮询 GET /env-instance/:id 直到 status 为 Running。\n\n如果状态不是 Running，请等待几秒后再次发送此请求。"
+					}
+				},
+				{
+					"name": "Step 3: 实例健康检查 (_wait_for_healthy)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('健康检查通过', function() {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    try {",
+									"        var jsonData = pm.response.json();",
+									"        var isHealthy = (jsonData.status === 'success' || jsonData.status === 'healthy');",
+									"        pm.test('实例已就绪', function() {",
+									"            pm.expect(isHealthy).to.be.true;",
+									"        });",
+									"        console.log('健康检查响应: ' + JSON.stringify(jsonData));",
+									"    } catch(e) {",
+									"        console.log('健康检查响应 (非JSON): ' + pm.response.text());",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpProxyUrl}}",
+								"description": "实例的 MCP 服务地址 (http://{ip}:{port})"
+							},
+							{
+								"key": "AEnvCore-EnvInstance-ID",
+								"value": "{{instanceId}}",
+								"description": "实例 ID"
+							}
+						],
+						"url": {
+							"raw": "{{mcpBaseUrl}}/health",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["health"]
+						},
+						"description": "对应 SDK 内部 _wait_for_healthy() 方法：\n通过 MCP 网关检查实例内部服务是否健康。\n\n请求通过 AEnvCore-MCPProxy-URL 和 AEnvCore-EnvInstance-ID 请求头路由到目标实例。\n如果不健康，请等待 2 秒后重试。"
+					}
+				},
+				{
+					"name": "Step 4: 获取工具列表 (list_tools)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('MCP 请求成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    try {",
+									"        var jsonData = pm.response.json();",
+									"        pm.test('JSON-RPC 响应正常', function() {",
+									"            pm.expect(jsonData).to.have.property('result');",
+									"        });",
+									"        if (jsonData.result && jsonData.result.tools) {",
+									"            console.log('工具数量: ' + jsonData.result.tools.length);",
+									"            jsonData.result.tools.forEach(function(tool) {",
+									"                console.log('  - ' + tool.name + ': ' + (tool.description || ''));",
+									"            });",
+									"        }",
+									"    } catch(e) {",
+									"        console.log('响应内容: ' + pm.response.text());",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpProxyUrl}}",
+								"description": "实例的 MCP 服务地址"
+							},
+							{
+								"key": "AEnvCore-EnvInstance-ID",
+								"value": "{{instanceId}}",
+								"description": "实例 ID"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\",\n  \"params\": {}\n}"
+						},
+						"url": {
+							"raw": "{{mcpBaseUrl}}/mcp",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["mcp"]
+						},
+						"description": "对应 Python 代码：\n```python\ntools = await env.list_tools()\nprint(\"Successfully obtained tool list:\", tools)\n```\n\n通过 MCP 网关发送 JSON-RPC 2.0 请求，调用 tools/list 方法获取可用工具列表。"
+					}
+				},
+				{
+					"name": "Step 5: 调用远程工具 (call_tool - search)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('MCP 请求成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    try {",
+									"        var jsonData = pm.response.json();",
+									"        pm.test('JSON-RPC 响应正常', function() {",
+									"            pm.expect(jsonData).to.have.property('result');",
+									"        });",
+									"        if (jsonData.result) {",
+									"            pm.test('工具调用未报错', function() {",
+									"                pm.expect(jsonData.result.isError).to.not.be.true;",
+									"            });",
+									"            console.log('工具调用结果: ' + JSON.stringify(jsonData.result.content));",
+									"        }",
+									"        if (jsonData.error) {",
+									"            console.log('JSON-RPC 错误: ' + JSON.stringify(jsonData.error));",
+									"        }",
+									"    } catch(e) {",
+									"        console.log('响应内容: ' + pm.response.text());",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpProxyUrl}}",
+								"description": "实例的 MCP 服务地址"
+							},
+							{
+								"key": "AEnvCore-EnvInstance-ID",
+								"value": "{{instanceId}}",
+								"description": "实例 ID"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"search\",\n    \"arguments\": {\n      \"url\": \"e2\"\n    }\n  }\n}"
+						},
+						"url": {
+							"raw": "{{mcpBaseUrl}}/mcp",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["mcp"]
+						},
+						"description": "对应 Python 代码：\n```python\nresult = await env.call_tool(\"project@1.5.0/search\", {\"url\": \"e2\"})\nprint(\"Execution result:\\n\", result)\n```\n\nSDK 解析 tool_name 中的 env_name 前缀，实际发送的工具名为 \"search\"。\n通过 JSON-RPC 2.0 的 tools/call 方法调用远程工具。"
+					}
+				},
+				{
+					"name": "Step 6: 调用函数 (call_function - http_test)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('函数调用成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    try {",
+									"        var jsonData = pm.response.json();",
+									"        pm.test('响应 success 为 true', function() {",
+									"            pm.expect(jsonData.success).to.be.true;",
+									"        });",
+									"        console.log('函数返回数据: ' + JSON.stringify(jsonData.data));",
+									"    } catch(e) {",
+									"        console.log('响应内容: ' + pm.response.text());",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpProxyUrl}}",
+								"description": "实例的 MCP 服务地址"
+							},
+							{
+								"key": "AEnvCore-EnvInstance-ID",
+								"value": "{{instanceId}}",
+								"description": "实例 ID"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						},
+						"url": {
+							"raw": "{{mcpBaseUrl}}/functions/http_test",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["functions", "http_test"]
+						},
+						"description": "对应 Python 代码：\n```python\nprint(await env.call_function(\"http_test\", {}))\n```\n\nSDK 通过 POST {mcpBaseUrl}/functions/{function_name} 调用自定义函数。\n请求体为函数参数 JSON，响应格式为 {\"success\": true, \"data\": {...}}。"
+					}
+				},
+				{
+					"name": "Step 7: 调用奖励函数 (call_reward)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('奖励函数调用成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"if (pm.response.code === 200) {",
+									"    try {",
+									"        var jsonData = pm.response.json();",
+									"        pm.test('响应 success 为 true', function() {",
+									"            pm.expect(jsonData.success).to.be.true;",
+									"        });",
+									"        console.log('奖励函数返回: ' + JSON.stringify(jsonData.data));",
+									"    } catch(e) {",
+									"        console.log('响应内容: ' + pm.response.text());",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpProxyUrl}}",
+								"description": "实例的 MCP 服务地址"
+							},
+							{
+								"key": "AEnvCore-EnvInstance-ID",
+								"value": "{{instanceId}}",
+								"description": "实例 ID"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"city\": \"Beijing\"\n}"
+						},
+						"url": {
+							"raw": "{{mcpBaseUrl}}/task/reward",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["task", "reward"]
+						},
+						"description": "对应 Python 代码（已注释）：\n```python\n# print(await env.call_reward({\"city\": \"Beijing\"}))\n```\n\nSDK 通过 POST {mcpBaseUrl}/task/reward 调用奖励函数。\n请求体为奖励参数 JSON。"
+					}
+				},
+				{
+					"name": "Step 8: 清理 - 删除实例 (Environment.close)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('删除实例成功', function() {",
+									"    pm.response.to.have.status(200);",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.success).to.be.true;",
+									"});",
+									"",
+									"console.log('工作流测试完成，实例已清理');"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "{{instanceId}}"]
+						},
+						"description": "清理环境实例。\n\n对应 SDK 的 Environment.close() / __aexit__ 方法，内部调用 DELETE /env-instance/:id。"
+					}
+				}
+			]
+		},
+		{
+			"name": "Health & Metrics",
+			"item": [
+				{
+					"name": "健康检查",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/health",
+							"host": ["{{baseUrl}}"],
+							"path": ["health"]
+						},
+						"description": "GET /health - 主服务健康检查"
+					}
+				},
+				{
+					"name": "Prometheus 指标",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/metrics",
+							"host": ["{{baseUrl}}"],
+							"path": ["metrics"]
+						},
+						"description": "GET /metrics - 获取 Prometheus 格式的监控指标"
+					}
+				}
+			]
+		},
+		{
+			"name": "EnvInstance (环境实例)",
+			"item": [
+				{
+					"name": "创建环境实例",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    if (jsonData.data && jsonData.data.id) {",
+									"        pm.collectionVariables.set('instanceId', jsonData.data.id);",
+									"        console.log('已自动设置 instanceId: ' + jsonData.data.id);",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"{{envName}}\",\n  \"datasource\": \"\",\n  \"environment_variables\": {\n    \"KEY1\": \"value1\",\n    \"KEY2\": \"value2\"\n  },\n  \"arguments\": [],\n  \"ttl\": \"30m\",\n  \"owner\": \"test-user\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "POST /env-instance - 创建新的环境实例\n\n请求体字段：\n- envName (必填): 环境名称，格式为 name@version\n- datasource: 数据源名称，用于构建第二镜像\n- environment_variables: 环境变量键值对\n- arguments: 启动参数数组\n- ttl: 实例存活时间（如 30m, 1h）\n- owner: 实例所有者\n\n需要认证（Bearer Token）"
+					}
+				},
+				{
+					"name": "创建环境实例 (最小参数)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    if (jsonData.data && jsonData.data.id) {",
+									"        pm.collectionVariables.set('instanceId', jsonData.data.id);",
+									"        console.log('已自动设置 instanceId: ' + jsonData.data.id);",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"{{envName}}\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "POST /env-instance - 仅传必填字段 envName 创建环境实例"
+					}
+				},
+				{
+					"name": "查询环境实例",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "{{instanceId}}"]
+						},
+						"description": "GET /env-instance/:id - 根据 ID 查询单个环境实例详情"
+					}
+				},
+				{
+					"name": "列出环境实例 (按环境名)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/{{envName}}/list",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "{{envName}}", "list"]
+						},
+						"description": "GET /env-instance/:id/list - 列出指定环境的所有实例\n\n:id 参数为环境名称（如 myenv@1.0.0 或 myenv）"
+					}
+				},
+				{
+					"name": "列出所有环境实例",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/*/list",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "*", "list"]
+						},
+						"description": "GET /env-instance/*/list - 使用通配符 * 列出所有环境实例"
+					}
+				},
+				{
+					"name": "删除环境实例",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "{{instanceId}}"]
+						},
+						"description": "DELETE /env-instance/:id - 删除指定的环境实例"
+					}
+				}
+			]
+		},
+		{
+			"name": "EnvService (环境服务)",
+			"item": [
+				{
+					"name": "创建环境服务",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    if (jsonData.data && jsonData.data.id) {",
+									"        pm.collectionVariables.set('serviceId', jsonData.data.id);",
+									"        console.log('已自动设置 serviceId: ' + jsonData.data.id);",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"{{envName}}\",\n  \"service_name\": \"my-service\",\n  \"replicas\": 2,\n  \"environment_variables\": {\n    \"KEY1\": \"value1\",\n    \"KEY2\": \"value2\"\n  },\n  \"owner\": \"test-user\",\n  \"pvc_name\": \"\",\n  \"mount_path\": \"\",\n  \"storage_size\": \"\",\n  \"port\": 8080,\n  \"cpu_request\": \"100m\",\n  \"cpu_limit\": \"500m\",\n  \"memory_request\": \"128Mi\",\n  \"memory_limit\": \"512Mi\",\n  \"ephemeral_storage_request\": \"\",\n  \"ephemeral_storage_limit\": \"\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service"]
+						},
+						"description": "POST /env-service - 创建环境服务 (Deployment + Service + PVC)\n\n请求体字段：\n- envName (必填): 环境名称，格式为 name@version\n- service_name: 自定义服务名称\n- replicas: 副本数（默认 1）\n- environment_variables: 环境变量键值对\n- owner: 服务所有者\n- pvc_name: PVC 名称\n- mount_path: 挂载路径\n- storage_size: 存储大小（指定后 replicas 必须为 1）\n- port: 服务端口\n- cpu_request/cpu_limit: CPU 资源请求/限制\n- memory_request/memory_limit: 内存资源请求/限制\n- ephemeral_storage_request/ephemeral_storage_limit: 临时存储请求/限制"
+					}
+				},
+				{
+					"name": "创建环境服务 (最小参数)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 200) {",
+									"    var jsonData = pm.response.json();",
+									"    if (jsonData.data && jsonData.data.id) {",
+									"        pm.collectionVariables.set('serviceId', jsonData.data.id);",
+									"        console.log('已自动设置 serviceId: ' + jsonData.data.id);",
+									"    }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"{{envName}}\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service"]
+						},
+						"description": "POST /env-service - 仅传必填字段 envName 创建环境服务"
+					}
+				},
+				{
+					"name": "创建带存储的环境服务",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"{{envName}}\",\n  \"service_name\": \"my-stateful-service\",\n  \"replicas\": 1,\n  \"owner\": \"test-user\",\n  \"pvc_name\": \"my-pvc\",\n  \"mount_path\": \"/data\",\n  \"storage_size\": \"10Gi\",\n  \"port\": 8080,\n  \"memory_request\": \"256Mi\",\n  \"memory_limit\": \"1Gi\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service"]
+						},
+						"description": "POST /env-service - 创建带持久化存储的环境服务\n\n注意：指定 storage_size 后 replicas 必须为 1"
+					}
+				},
+				{
+					"name": "查询环境服务",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "GET /env-service/:id - 根据 ID 查询单个环境服务详情"
+					}
+				},
+				{
+					"name": "列出环境服务 (按环境名)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{envName}}/list",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{envName}}", "list"]
+						},
+						"description": "GET /env-service/:id/list - 列出指定环境的所有服务\n\n:id 参数为环境名称（如 myenv@1.0.0 或 myenv）"
+					}
+				},
+				{
+					"name": "列出所有环境服务",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-service/*/list",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "*", "list"]
+						},
+						"description": "GET /env-service/*/list - 使用通配符 * 列出所有环境服务"
+					}
+				},
+				{
+					"name": "更新环境服务 (副本数)",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"replicas\": 3\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "PUT /env-service/:id - 更新环境服务的副本数"
+					}
+				},
+				{
+					"name": "更新环境服务 (镜像)",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"image\": \"myregistry/myimg:v2.0\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "PUT /env-service/:id - 更新环境服务的镜像"
+					}
+				},
+				{
+					"name": "更新环境服务 (环境变量)",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"environment_variables\": {\n    \"NEW_KEY\": \"new_value\",\n    \"UPDATED_KEY\": \"updated_value\"\n  }\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "PUT /env-service/:id - 更新环境服务的环境变量"
+					}
+				},
+				{
+					"name": "更新环境服务 (全部字段)",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"replicas\": 2,\n  \"image\": \"myregistry/myimg:v2.0\",\n  \"environment_variables\": {\n    \"KEY1\": \"updated_value1\",\n    \"KEY2\": \"updated_value2\"\n  }\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "PUT /env-service/:id - 同时更新副本数、镜像和环境变量"
+					}
+				},
+				{
+					"name": "删除环境服务",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "DELETE /env-service/:id - 删除环境服务（保留存储）"
+					}
+				},
+				{
+					"name": "删除环境服务 (含存储)",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}?deleteStorage=true",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"],
+							"query": [
+								{
+									"key": "deleteStorage",
+									"value": "true",
+									"description": "是否同时删除关联的 PVC 存储"
+								}
+							]
+						},
+						"description": "DELETE /env-service/:id?deleteStorage=true - 删除环境服务并同时删除关联的持久化存储"
+					}
+				}
+			]
+		},
+		{
+			"name": "MCP Gateway (MCP 网关)",
+			"item": [
+				{
+					"name": "MCP 网关健康检查",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{mcpBaseUrl}}/health",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["health"]
+						},
+						"description": "GET /health - MCP 网关健康检查（端口 8081）"
+					}
+				},
+				{
+					"name": "MCP SSE 连接",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpServerUrl}}",
+								"description": "目标 MCP 服务器 URL"
+							},
+							{
+								"key": "Accept",
+								"value": "text/event-stream"
+							}
+						],
+						"url": {
+							"raw": "{{mcpBaseUrl}}/sse",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["sse"]
+						},
+						"description": "GET /sse - 通过网关建立 SSE 连接到 MCP 服务器\n\n需要设置 AEnvCore-MCPProxy-URL 请求头指定目标 MCP 服务器地址"
+					}
+				},
+				{
+					"name": "MCP HTTP 代理 (POST /message)",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "POST",
+						"header": [
+							{
+								"key": "AEnvCore-MCPProxy-URL",
+								"value": "{{mcpServerUrl}}",
+								"description": "目标 MCP 服务器 URL"
+							},
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\",\n  \"params\": {}\n}"
+						},
+						"url": {
+							"raw": "{{mcpBaseUrl}}/message",
+							"host": ["{{mcpBaseUrl}}"],
+							"path": ["message"]
+						},
+						"description": "POST /message - 通过网关代理 HTTP 请求到 MCP 服务器\n\n请求体为 JSON-RPC 2.0 格式\n需要设置 AEnvCore-MCPProxy-URL 请求头指定目标 MCP 服务器地址"
+					}
+				}
+			]
+		},
+		{
+			"name": "Error Cases (异常用例)",
+			"item": [
+				{
+					"name": "创建实例 - 缺少 envName",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"owner\": \"test-user\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "POST /env-instance - 缺少必填字段 envName，预期返回 400 错误"
+					}
+				},
+				{
+					"name": "创建实例 - envName 格式错误",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"invalid-name-without-version\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "POST /env-instance - envName 缺少 @version 部分，预期返回 400 错误"
+					}
+				},
+				{
+					"name": "创建实例 - 不存在的环境",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"envName\": \"nonexistent-env@0.0.0\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-instance",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance"]
+						},
+						"description": "POST /env-instance - 引用不存在的环境，预期返回 404 错误"
+					}
+				},
+				{
+					"name": "查询实例 - 无效 ID",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/nonexistent-id",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "nonexistent-id"]
+						},
+						"description": "GET /env-instance/:id - 查询不存在的实例 ID"
+					}
+				},
+				{
+					"name": "创建服务 - 缺少 envName",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"replicas\": 2\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service"]
+						},
+						"description": "POST /env-service - 缺少必填字段 envName，预期返回 400 错误"
+					}
+				},
+				{
+					"name": "更新服务 - 空请求体",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/env-service/{{serviceId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-service", "{{serviceId}}"]
+						},
+						"description": "PUT /env-service/:id - 空请求体更新，测试边界情况"
+					}
+				},
+				{
+					"name": "无认证请求",
+					"request": {
+						"auth": { "type": "noauth" },
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/env-instance/*/list",
+							"host": ["{{baseUrl}}"],
+							"path": ["env-instance", "*", "list"]
+						},
+						"description": "GET /env-instance/*/list - 不带认证令牌的请求，预期返回 401/403 错误（当 token-enabled=true 时）"
+					}
+				}
+			]
+		}
+	]
+}
