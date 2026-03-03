@@ -41,6 +41,14 @@ type EnvStorage interface {
 	List(ctx context.Context, labels map[string]string) ([]string, error)
 	// ListAll 返回所有环境的完整数据，用于 ListEnvs 接口一次查询避免 N+1
 	ListAll(ctx context.Context, labels map[string]string) ([]*models.Env, error)
+	// ListAllChunked 分批拉取，每批调用 fn，避免大数据量时内存溢出。batchSize 建议 500-2000
+	ListAllChunked(ctx context.Context, labels map[string]string, batchSize int, fn func([]*models.Env) error) error
+	// ListNamesPaginated 游标分页：按 name 排序，返回 cursor 之后的 limit+1 个 name，用于判断 hasMore
+	ListNamesPaginated(ctx context.Context, labels map[string]string, cursor string, limit int) (names []string, hasMore bool, err error)
+	// ListByNames 根据 name 列表获取完整 env 数据（含所有 version）
+	ListByNames(ctx context.Context, names []string) ([]*models.Env, error)
+	// SearchNamesPaginated 搜索：按 name 模糊匹配、tag 精确匹配，游标分页
+	SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) (names []string, hasMore bool, err error)
 	Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error)
 }
 

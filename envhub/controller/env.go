@@ -52,8 +52,14 @@ type EnvExistsResponse struct {
 
 // RegisterEnvRoutes registers routes
 func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
-	// Get environment list
+	// Get environment list - 服务端：返回全部，无分页
 	r.GET("/env", ctrl.ListEnvs)
+
+	// Get environment list with pagination - 前端：游标分页
+	r.GET("/env/list", ctrl.ListEnvsPaged)
+
+	// Search environments - 前端：按 name、tag 搜索，游标分页
+	r.GET("/env/search", ctrl.SearchEnvs)
 
 	// Create environment
 	r.POST("/env", ctrl.CreateEnv)
@@ -339,9 +345,13 @@ func sortVersions(v []string) {
 	})
 }
 
-// ListEnvs gets environment list
-// GET /env - 按 name 分组，每个环境返回最新版本 + 该环境的所有版本号列表
-// 使用 ListAll 一次查询获取全部数据，避免 N+1
+const (
+	defaultPageSize = 10
+	maxPageSize     = 100
+)
+
+// ListEnvs 服务端接口：返回全部环境，无分页，按 name 分组，带 versions 列表
+// GET /env - 供服务端调用，还原最初版本
 func (ctrl *EnvController) ListEnvs(c *gin.Context) {
 	envs, err := ctrl.storage.ListAll(c.Request.Context(), nil)
 	if err != nil {
@@ -349,7 +359,7 @@ func (ctrl *EnvController) ListEnvs(c *gin.Context) {
 		return
 	}
 
-	// 按 name 分组: name -> [envs]
+	// 按 name 分组
 	byName := make(map[string][]*models.Env)
 	for _, env := range envs {
 		byName[env.Name] = append(byName[env.Name], env)
@@ -357,33 +367,151 @@ func (ctrl *EnvController) ListEnvs(c *gin.Context) {
 
 	var result []*EnvWithVersions
 	for _, group := range byName {
-		if len(group) == 0 {
-			continue
+		if item := ctrl.buildEnvWithVersionsItem(group); item != nil {
+			result = append(result, item)
 		}
-		var latestEnv *models.Env
-		versions := make([]string, 0, len(group))
-		for _, env := range group {
-			versions = append(versions, env.Version)
-			if latestEnv == nil || compareVersion(env.Version, latestEnv.Version) > 0 {
-				latestEnv = env
-			}
-		}
-		if latestEnv == nil {
-			continue
-		}
-		sortVersions(versions)
-		result = append(result, &EnvWithVersions{
-			Env:      latestEnv,
-			Versions: versions,
-		})
 	}
-
-	// 按 name 排序
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Name < result[j].Name
 	})
 
 	models.JSONSuccess(c, result)
+}
+
+// ListEnvsPaged 前端接口：游标分页
+// GET /env/list?cursor=&pageSize=10 - 供前端调用
+func (ctrl *EnvController) ListEnvsPaged(c *gin.Context) {
+	cursor := c.Query("cursor")
+	pageSize := parsePageSize(c)
+
+	names, hasMore, err := ctrl.storage.ListNamesPaginated(c.Request.Context(), nil, cursor, pageSize)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(names) == 0 {
+		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize)
+		return
+	}
+
+	envs, err := ctrl.storage.ListByNames(c.Request.Context(), names)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	byName := make(map[string][]*models.Env)
+	for _, env := range envs {
+		byName[env.Name] = append(byName[env.Name], env)
+	}
+
+	var items []*EnvWithVersions
+	for _, name := range names {
+		group := byName[name]
+		if len(group) == 0 {
+			continue
+		}
+		item := ctrl.buildEnvWithVersionsItem(group)
+		if item != nil {
+			items = append(items, item)
+		}
+	}
+
+	nextCursor := ""
+	if hasMore && len(items) > 0 {
+		nextCursor = items[len(items)-1].Name
+	}
+
+	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize)
+}
+
+// SearchEnvs 前端搜索接口：按 name、tag 搜索，游标分页
+// GET /env/search?name=xxx&tag=yyy&cursor=&pageSize=10
+func (ctrl *EnvController) SearchEnvs(c *gin.Context) {
+	nameKeyword := strings.TrimSpace(c.Query("name"))
+	tag := strings.TrimSpace(c.Query("tag"))
+	cursor := c.Query("cursor")
+	pageSize := parsePageSize(c)
+
+	names, hasMore, err := ctrl.storage.SearchNamesPaginated(c.Request.Context(), nameKeyword, tag, cursor, pageSize)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(names) == 0 {
+		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize)
+		return
+	}
+
+	envs, err := ctrl.storage.ListByNames(c.Request.Context(), names)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	byName := make(map[string][]*models.Env)
+	for _, env := range envs {
+		byName[env.Name] = append(byName[env.Name], env)
+	}
+
+	var items []*EnvWithVersions
+	for _, name := range names {
+		group := byName[name]
+		if len(group) == 0 {
+			continue
+		}
+		item := ctrl.buildEnvWithVersionsItem(group)
+		if item != nil {
+			items = append(items, item)
+		}
+	}
+
+	nextCursor := ""
+	if hasMore && len(items) > 0 {
+		nextCursor = items[len(items)-1].Name
+	}
+
+	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize)
+}
+
+// buildEnvWithVersionsItem 从单个 name 的 env 列表构建 EnvWithVersions
+func (ctrl *EnvController) buildEnvWithVersionsItem(group []*models.Env) *EnvWithVersions {
+	if len(group) == 0 {
+		return nil
+	}
+	var latestEnv *models.Env
+	versionSet := make(map[string]struct{})
+	for _, env := range group {
+		versionSet[env.Version] = struct{}{}
+		if latestEnv == nil || compareVersion(env.Version, latestEnv.Version) > 0 {
+			latestEnv = env
+		}
+	}
+	if latestEnv == nil {
+		return nil
+	}
+	versions := make([]string, 0, len(versionSet))
+	for v := range versionSet {
+		versions = append(versions, v)
+	}
+	sortVersions(versions)
+	return &EnvWithVersions{
+		Env:      latestEnv,
+		Versions: versions,
+	}
+}
+
+func parsePageSize(c *gin.Context) int {
+	pageSize := defaultPageSize
+	if v := c.Query("pageSize"); v != "" {
+		if ps, err := strconv.Atoi(v); err == nil && ps > 0 {
+			pageSize = ps
+			if pageSize > maxPageSize {
+				pageSize = maxPageSize
+			}
+		}
+	}
+	return pageSize
 }
 
 // compareVersion 语义版本比较: a < b 返回 -1, a == b 返回 0, a > b 返回 1

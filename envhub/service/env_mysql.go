@@ -300,7 +300,20 @@ func (s *MySQLEnvStorage) List(ctx context.Context, labels map[string]string) ([
 
 // ListAll 一次查询返回所有环境完整数据，避免 ListEnvs 的 N+1 查询
 func (s *MySQLEnvStorage) ListAll(ctx context.Context, labels map[string]string) ([]*models.Env, error) {
-	var entities []dao.EnvEnvironment
+	var result []*models.Env
+	err := s.ListAllChunked(ctx, labels, 0, func(chunk []*models.Env) error {
+		result = append(result, chunk...)
+		return nil
+	})
+	return result, err
+}
+
+// ListAllChunked 分批查询，每批最多 batchSize 条，避免全量加载导致 OOM
+// batchSize<=0 时按 2000 分批
+func (s *MySQLEnvStorage) ListAllChunked(ctx context.Context, labels map[string]string, batchSize int, fn func([]*models.Env) error) error {
+	if batchSize <= 0 {
+		batchSize = 2000
+	}
 	database := db.Client.GetWriteDB(ctx)
 	query := database.Model(&dao.EnvEnvironment{})
 
@@ -311,10 +324,74 @@ func (s *MySQLEnvStorage) ListAll(ctx context.Context, labels map[string]string)
 		query = query.Where("version = ?", version)
 	}
 
-	if err := query.Find(&entities).Error; err != nil {
-		return nil, fmt.Errorf("failed to list all envs: %w", err)
+	offset := 0
+	for {
+		var entities []dao.EnvEnvironment
+		// ORDER BY id 保证分批顺序稳定，避免漏数据或重复
+		if err := query.Order("id").Limit(batchSize).Offset(offset).Find(&entities).Error; err != nil {
+			return fmt.Errorf("failed to list envs chunk: %w", err)
+		}
+		if len(entities) == 0 {
+			break
+		}
+		chunk := make([]*models.Env, 0, len(entities))
+		for i := range entities {
+			env, err := entityToEnv(&entities[i])
+			if err != nil {
+				continue
+			}
+			chunk = append(chunk, env)
+		}
+		if len(chunk) > 0 {
+			if err := fn(chunk); err != nil {
+				return err
+			}
+		}
+		if len(entities) < batchSize {
+			break
+		}
+		offset += batchSize
+	}
+	return nil
+}
+
+// ListNamesPaginated 游标分页：SELECT DISTINCT name WHERE name > cursor ORDER BY name LIMIT limit+1
+func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[string]string, cursor string, limit int) ([]string, bool, error) {
+	database := db.Client.GetWriteDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{}).Select("DISTINCT name")
+
+	if name, ok := labels["name"]; ok && name != "" {
+		query = query.Where("name = ?", name)
+	}
+	if version, ok := labels["version"]; ok && version != "" {
+		query = query.Where("version = ?", version)
+	}
+	if cursor != "" {
+		query = query.Where("name > ?", cursor)
 	}
 
+	var names []string
+	if err := query.Order("name").Limit(limit + 1).Pluck("name", &names).Error; err != nil {
+		return nil, false, fmt.Errorf("failed to list names: %w", err)
+	}
+
+	hasMore := len(names) > limit
+	if hasMore {
+		names = names[:limit]
+	}
+	return names, hasMore, nil
+}
+
+// ListByNames 根据 name 列表获取完整 env 数据
+func (s *MySQLEnvStorage) ListByNames(ctx context.Context, names []string) ([]*models.Env, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	database := db.Client.GetWriteDB(ctx)
+	var entities []dao.EnvEnvironment
+	if err := database.Where("name IN ?", names).Find(&entities).Error; err != nil {
+		return nil, fmt.Errorf("failed to list envs by names: %w", err)
+	}
 	result := make([]*models.Env, 0, len(entities))
 	for i := range entities {
 		env, err := entityToEnv(&entities[i])
@@ -324,6 +401,34 @@ func (s *MySQLEnvStorage) ListAll(ctx context.Context, labels map[string]string)
 		result = append(result, env)
 	}
 	return result, nil
+}
+
+// SearchNamesPaginated 搜索：name LIKE %keyword%，tag 用 JSON_CONTAINS 匹配
+func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) ([]string, bool, error) {
+	database := db.Client.GetWriteDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{}).Select("DISTINCT name")
+
+	if nameKeyword != "" {
+		query = query.Where("name LIKE ?", "%"+nameKeyword+"%")
+	}
+	if tag != "" {
+		// tags 为 JSON 数组 ["a","b"]，JSON_QUOTE 自动转义
+		query = query.Where("JSON_CONTAINS(tags, JSON_QUOTE(?), '$')", tag)
+	}
+	if cursor != "" {
+		query = query.Where("name > ?", cursor)
+	}
+
+	var names []string
+	if err := query.Order("name").Limit(limit + 1).Pluck("name", &names).Error; err != nil {
+		return nil, false, fmt.Errorf("failed to search env names: %w", err)
+	}
+
+	hasMore := len(names) > limit
+	if hasMore {
+		names = names[:limit]
+	}
+	return names, hasMore, nil
 }
 
 // Watch watches for Env changes (MySQL implementation does not support this yet)

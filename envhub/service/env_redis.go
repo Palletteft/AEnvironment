@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	redis "github.com/go-redis/redis/v8"
@@ -210,6 +211,193 @@ func (s *RedisEnvStorage) List(ctx context.Context, labels map[string]string) ([
 	}
 	sort.Strings(filtered)
 	return filtered, nil
+}
+
+// parseKeyFromRedisKey 从 "name-version" 解析出 name
+func parseKeyFromRedisKey(key string) (name, version string, ok bool) {
+	idx := strings.LastIndex(key, "-")
+	if idx < 0 {
+		return "", "", false
+	}
+	return key[:idx], key[idx+1:], true
+}
+
+// ListNamesPaginated 游标分页：从 keys 解析 distinct name，按 name 排序后取 cursor 之后的 limit+1 个
+func (s *RedisEnvStorage) ListNamesPaginated(ctx context.Context, labels map[string]string, cursor string, limit int) ([]string, bool, error) {
+	keys, err := s.client.SMembers(ctx, s.indexKey).Result()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to list env keys: %w", err)
+	}
+	nameSet := make(map[string]struct{})
+	for _, key := range keys {
+		name, _, ok := parseKeyFromRedisKey(key)
+		if !ok {
+			continue
+		}
+		if len(labels) > 0 {
+			record, err := s.loadRecord(ctx, key)
+			if err != nil {
+				continue
+			}
+			if !labelsMatch(labels, record.Labels) {
+				continue
+			}
+		}
+		nameSet[name] = struct{}{}
+	}
+	names := make([]string, 0, len(nameSet))
+	for n := range nameSet {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	// filter by cursor: names > cursor
+	start := len(names)
+	if cursor != "" {
+		for i, n := range names {
+			if n > cursor {
+				start = i
+				break
+			}
+		}
+	}
+	names = names[start:]
+	hasMore := len(names) > limit
+	if hasMore {
+		names = names[:limit]
+	}
+	return names, hasMore, nil
+}
+
+// ListByNames 根据 name 列表获取完整 env 数据
+func (s *RedisEnvStorage) ListByNames(ctx context.Context, names []string) ([]*models.Env, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	keys, err := s.client.SMembers(ctx, s.indexKey).Result()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list env keys: %w", err)
+	}
+	nameSet := make(map[string]struct{})
+	for _, n := range names {
+		nameSet[n] = struct{}{}
+	}
+	var matchedKeys []string
+	for _, key := range keys {
+		name, _, ok := parseKeyFromRedisKey(key)
+		if ok {
+			if _, exists := nameSet[name]; exists {
+				matchedKeys = append(matchedKeys, key)
+			}
+		}
+	}
+
+	if len(matchedKeys) == 0 {
+		return nil, nil
+	}
+	pipe := s.client.Pipeline()
+	cmds := make([]*redis.StringCmd, len(matchedKeys))
+	for i, key := range matchedKeys {
+		cmds[i] = pipe.Get(ctx, s.dataKey(key))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("failed to batch get envs: %w", err)
+	}
+	var result []*models.Env
+	for _, cmd := range cmds {
+		payload, err := cmd.Bytes()
+		if errors.Is(err, redis.Nil) {
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		var record redisEnvRecord
+		if err := json.Unmarshal(payload, &record); err != nil {
+			continue
+		}
+		result = append(result, record.Env)
+	}
+	return result, nil
+}
+
+// SearchNamesPaginated 搜索：name 模糊匹配、tag 精确匹配
+func (s *RedisEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) ([]string, bool, error) {
+	keys, err := s.client.SMembers(ctx, s.indexKey).Result()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to list env keys: %w", err)
+	}
+	nameSet := make(map[string]struct{})
+	for _, key := range keys {
+		name, _, ok := parseKeyFromRedisKey(key)
+		if !ok {
+			continue
+		}
+		if nameKeyword != "" && !strings.Contains(name, nameKeyword) {
+			continue
+		}
+		if tag != "" {
+			record, err := s.loadRecord(ctx, key)
+			if err != nil {
+				continue
+			}
+			if record.Env == nil || !containsTag(record.Env.Tags, tag) {
+				continue
+			}
+		}
+		nameSet[name] = struct{}{}
+	}
+	names := make([]string, 0, len(nameSet))
+	for n := range nameSet {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	start := len(names)
+	if cursor != "" {
+		for i, n := range names {
+			if n > cursor {
+				start = i
+				break
+			}
+		}
+	}
+	names = names[start:]
+	hasMore := len(names) > limit
+	if hasMore {
+		names = names[:limit]
+	}
+	return names, hasMore, nil
+}
+
+func containsTag(tags []string, tag string) bool {
+	for _, t := range tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// ListAllChunked Redis 数据在内存中，一次性 Pipeline 获取后按批调用 fn
+func (s *RedisEnvStorage) ListAllChunked(ctx context.Context, labels map[string]string, batchSize int, fn func([]*models.Env) error) error {
+	envs, err := s.ListAll(ctx, labels)
+	if err != nil {
+		return err
+	}
+	if batchSize <= 0 {
+		batchSize = 2000
+	}
+	for i := 0; i < len(envs); i += batchSize {
+		end := i + batchSize
+		if end > len(envs) {
+			end = len(envs)
+		}
+		if err := fn(envs[i:end]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ListAll 使用 Pipeline 批量获取所有环境，避免 N+1 查询
