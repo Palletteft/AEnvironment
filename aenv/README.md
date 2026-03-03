@@ -4,7 +4,7 @@
 ## 本地安装
 
 ```bash
-cd aenv && pip install -e .
+pip install shopee-aenvironment --index-url https://pypi.shopee.io
 ```
 
 ---
