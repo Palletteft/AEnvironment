@@ -135,7 +135,7 @@ AEnvironment comes with several built-in environments ready to use:
 
 ```bash
 # Install SDK
-pip install aenvironment
+pip install shopee-aenvironment --index-url https://pypi.shopee.io
 
 # Initialize a new environment project
 aenv init my-env
@@ -181,6 +181,47 @@ aenv run
 This will start an MCP server that exposes your tools for testing and development.
 
 ### Build and push Environment
+
+build image will push to harbor, you should set your harbor account first
+
+config path is `~/.aenv/cli_config.json`, fill `registry.username` and `registry.password`
+
+```json
+{
+  "global_mode": "local",
+  "build_config": {
+    "type": "local",
+    "build_args": {
+      "socket": "unix:///var/run/docker.sock"
+    },
+    "registry": {
+      "host": "harbor.test.shopeemobile.com",
+      "username": "xi.wangwx",
+      "password": "xxx",
+      "namespace": "ai-infra"
+    }
+  },
+  "storage_config": {
+    "type": "local",
+    "custom": {
+      "prefix": ""
+    }
+  },
+  "logging_config": {
+    "level": "INFO",
+    "format": "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    "file": null,
+    "console": true
+  },
+  "hub_config": {
+    "hub_backend": "https://compass.llm.test.shopee.io/aenv-envhub/",
+    "api_key": "",
+    "timeout": 30
+  },
+  "system_url": "https://compass.llm.test.shopee.io/aenv-api-service/",
+  "owner": null
+}
+```
 
 ```bash
 # Build and push
