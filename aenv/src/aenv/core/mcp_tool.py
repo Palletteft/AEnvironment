@@ -103,7 +103,7 @@ def _generate_mcp_schema(func: Callable) -> Dict[str, Any]:
     }
 
 
-def create_mcp_server(name: str = "aenv-server", version: str = "0.1.0"):
+def create_mcp_server(name: str = "shopee-aenv-server", version: str = "0.1.1"):
     """
     Create MCP server with registered tools.
 

@@ -274,6 +274,6 @@ class AEnvMCPServer:
         self.mcp.run(transport="streamable-http", host=host, port=port)
 
 
-def create_server(name: str = "aenv-server", version: str = "0.1.0") -> AEnvMCPServer:
+def create_server(name: str = "shopee-aenv-server", version: str = "0.1.1") -> AEnvMCPServer:
     """Create a new MCP server instance."""
     return AEnvMCPServer(name=name, version=version)

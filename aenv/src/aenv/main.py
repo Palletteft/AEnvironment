@@ -54,7 +54,7 @@ def run_cli():
     )
     parser.add_argument("--host", type=str, default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8081)
-    parser.add_argument("--name", type=str, default="aenv-server")
+    parser.add_argument("--name", type=str, default="shopee-aenv-server")
     parser.add_argument(
         "--log-level",
         type=str,
