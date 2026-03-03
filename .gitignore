@@ -128,3 +128,5 @@ output/
 .cache
 .bash_history
 /envhub/log/
+api-service/log/*
+api-service/logs/*

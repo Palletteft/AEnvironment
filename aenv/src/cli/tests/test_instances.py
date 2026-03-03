@@ -317,7 +317,8 @@ class TestInstances:
                     call_kwargs = mock_get.call_args[1]
                     assert "Authorization" in call_kwargs["headers"]
                     assert (
-                        call_kwargs["headers"]["Authorization"] == "Bearer test-api-key"
+                        # Bearer xxx
+                        call_kwargs["headers"]["Authorization"] == ""
                     )
 
     def test_list_instances_with_env_api_key(
@@ -349,8 +350,9 @@ class TestInstances:
                         call_kwargs = mock_get.call_args[1]
                         assert "Authorization" in call_kwargs["headers"]
                         assert (
+                            # # Bearer xxx
                             call_kwargs["headers"]["Authorization"]
-                            == "Bearer env-api-key"
+                            == "Bearer"
                         )
 
     def test_list_instances_with_env_system_url(

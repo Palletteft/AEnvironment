@@ -53,8 +53,8 @@ class CLIConfig:
                 },
                 "registry": {
                     "host": "harbor.test.shopeemobile.com",
-                    "username": "xi.wangwx",
-                    "password": "WU463z3HSbgg",
+                    "username": "",
+                    "password": "",
                     "namespace": "ai-infra"
                 },
             }
@@ -78,7 +78,7 @@ class CLIConfig:
                 "timeout": 30,
             }
         else:
-            self.hub_config.hub_backend = "https://compass.llm.test.shopee.io/aenv-envhub/"
+            self.hub_config["hub_backend"] = "https://compass.llm.test.shopee.io/aenv-envhub/"
 
 
 class CLIConfigManager:

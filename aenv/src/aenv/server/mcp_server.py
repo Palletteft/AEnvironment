@@ -37,11 +37,11 @@ logger = getLogger("aenv.mcp_server", "system")
 class AEnvMCPServer:
     """FastMCP-based server for AEnv tools."""
 
-    def __init__(self, name: str = "aenv-server", version: str = "0.1.0"):
+    def __init__(self, name: str = "shopee-aenv-server", version: str = "0.1.1"):
         self.name = name
         self.version = version
         self.mcp = FastMCP(
-            name=name, version=version, host="0.0.0.0", port=8081, log_level="DEBUG"
+            name=name, version=version
         )
         # Set up registries with this server
         function_registry = get_function_registry()
@@ -251,9 +251,6 @@ class AEnvMCPServer:
 
     def run(self, host: str, port: int):
         """Run the MCP server synchronously."""
-        self.mcp.host = host
-        self.mcp.port = port
-
         registry = get_registry()
         tools = registry.list_tools()
 
