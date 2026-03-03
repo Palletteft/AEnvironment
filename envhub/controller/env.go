@@ -19,6 +19,8 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -325,27 +327,85 @@ func (ctrl *EnvController) GetEnvByVersion(c *gin.Context) {
 	models.JSONSuccess(c, env)
 }
 
+// EnvWithVersions 环境详情 + 该环境所有版本号列表
+type EnvWithVersions struct {
+	*models.Env
+	Versions []string `json:"versions"` // 该环境的所有版本号
+}
+
+func sortVersions(v []string) {
+	sort.Slice(v, func(i, j int) bool {
+		return compareVersion(v[i], v[j]) > 0
+	})
+}
+
 // ListEnvs gets environment list
-// GET /env/
+// GET /env - 按 name 分组，每个环境返回最新版本 + 该环境的所有版本号列表
+// 使用 ListAll 一次查询获取全部数据，避免 N+1
 func (ctrl *EnvController) ListEnvs(c *gin.Context) {
-	// Get all environment keys
-	keys, err := ctrl.storage.List(c.Request.Context(), nil)
+	envs, err := ctrl.storage.ListAll(c.Request.Context(), nil)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	var envs []interface{}
-	for _, key := range keys {
-		env, _, err := ctrl.storage.Get(c.Request.Context(), key)
-		if err != nil {
-			// Skip environments that failed to get
-			continue
-		}
-		envs = append(envs, env)
+	// 按 name 分组: name -> [envs]
+	byName := make(map[string][]*models.Env)
+	for _, env := range envs {
+		byName[env.Name] = append(byName[env.Name], env)
 	}
 
-	models.JSONSuccess(c, envs)
+	var result []*EnvWithVersions
+	for _, group := range byName {
+		if len(group) == 0 {
+			continue
+		}
+		var latestEnv *models.Env
+		versions := make([]string, 0, len(group))
+		for _, env := range group {
+			versions = append(versions, env.Version)
+			if latestEnv == nil || compareVersion(env.Version, latestEnv.Version) > 0 {
+				latestEnv = env
+			}
+		}
+		if latestEnv == nil {
+			continue
+		}
+		sortVersions(versions)
+		result = append(result, &EnvWithVersions{
+			Env:      latestEnv,
+			Versions: versions,
+		})
+	}
+
+	// 按 name 排序
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Name < result[j].Name
+	})
+
+	models.JSONSuccess(c, result)
+}
+
+// compareVersion 语义版本比较: a < b 返回 -1, a == b 返回 0, a > b 返回 1
+func compareVersion(a, b string) int {
+	partsA := strings.Split(a, ".")
+	partsB := strings.Split(b, ".")
+	for i := 0; i < len(partsA) || i < len(partsB); i++ {
+		var na, nb int
+		if i < len(partsA) {
+			na, _ = strconv.Atoi(strings.Trim(partsA[i], "vV"))
+		}
+		if i < len(partsB) {
+			nb, _ = strconv.Atoi(strings.Trim(partsB[i], "vV"))
+		}
+		if na < nb {
+			return -1
+		}
+		if na > nb {
+			return 1
+		}
+	}
+	return 0
 }
 
 func (ctrl *EnvController) PresignEnv(c *gin.Context) {

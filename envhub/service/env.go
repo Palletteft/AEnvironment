@@ -39,6 +39,8 @@ type EnvStorage interface {
 	Update(ctx context.Context, key string, env *models.Env, resourceVersion int64, labels map[string]string) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, labels map[string]string) ([]string, error)
+	// ListAll 返回所有环境的完整数据，用于 ListEnvs 接口一次查询避免 N+1
+	ListAll(ctx context.Context, labels map[string]string) ([]*models.Env, error)
 	Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error)
 }
 

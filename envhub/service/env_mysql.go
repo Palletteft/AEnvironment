@@ -275,8 +275,9 @@ func (s *MySQLEnvStorage) Delete(ctx context.Context, key string) error {
 // List lists all Env keys, optional label filtering
 func (s *MySQLEnvStorage) List(ctx context.Context, labels map[string]string) ([]string, error) {
 	var entities []dao.EnvEnvironment
-	database := db.Client.GetReadDB(ctx)
-	query := database.Select("name", "version")
+	// 使用 WriteDB 避免主从延迟导致 List 漏数据
+	database := db.Client.GetWriteDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{}).Select("name", "version")
 
 	// Apply label filters (name, version from labels)
 	if name, ok := labels["name"]; ok && name != "" {
@@ -295,6 +296,34 @@ func (s *MySQLEnvStorage) List(ctx context.Context, labels map[string]string) ([
 		keys = append(keys, fmt.Sprintf("%s-%s", e.Name, e.Version))
 	}
 	return keys, nil
+}
+
+// ListAll 一次查询返回所有环境完整数据，避免 ListEnvs 的 N+1 查询
+func (s *MySQLEnvStorage) ListAll(ctx context.Context, labels map[string]string) ([]*models.Env, error) {
+	var entities []dao.EnvEnvironment
+	database := db.Client.GetWriteDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{})
+
+	if name, ok := labels["name"]; ok && name != "" {
+		query = query.Where("name = ?", name)
+	}
+	if version, ok := labels["version"]; ok && version != "" {
+		query = query.Where("version = ?", version)
+	}
+
+	if err := query.Find(&entities).Error; err != nil {
+		return nil, fmt.Errorf("failed to list all envs: %w", err)
+	}
+
+	result := make([]*models.Env, 0, len(entities))
+	for i := range entities {
+		env, err := entityToEnv(&entities[i])
+		if err != nil {
+			continue
+		}
+		result = append(result, env)
+	}
+	return result, nil
 }
 
 // Watch watches for Env changes (MySQL implementation does not support this yet)

@@ -212,6 +212,47 @@ func (s *RedisEnvStorage) List(ctx context.Context, labels map[string]string) ([
 	return filtered, nil
 }
 
+// ListAll 使用 Pipeline 批量获取所有环境，避免 N+1 查询
+func (s *RedisEnvStorage) ListAll(ctx context.Context, labels map[string]string) ([]*models.Env, error) {
+	keys, err := s.client.SMembers(ctx, s.indexKey).Result()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list env keys: %w", err)
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	pipe := s.client.Pipeline()
+	cmds := make([]*redis.StringCmd, len(keys))
+	for i, key := range keys {
+		cmds[i] = pipe.Get(ctx, s.dataKey(key))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("failed to batch get envs: %w", err)
+	}
+
+	var result []*models.Env
+	for i, cmd := range cmds {
+		payload, err := cmd.Bytes()
+		if errors.Is(err, redis.Nil) {
+			_ = s.client.SRem(ctx, s.indexKey, keys[i]).Err()
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		var record redisEnvRecord
+		if err := json.Unmarshal(payload, &record); err != nil {
+			continue
+		}
+		if len(labels) > 0 && !labelsMatch(labels, record.Labels) {
+			continue
+		}
+		result = append(result, record.Env)
+	}
+	return result, nil
+}
+
 // Watch watches for Env changes (Redis implementation does not support this yet)
 func (s *RedisEnvStorage) Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error) {
 	return nil, fmt.Errorf("redis env storage does not support watch")
