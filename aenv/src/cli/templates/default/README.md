@@ -9,6 +9,44 @@
 ✅ **动态工具发现** - 自动发现 MCP server 中的所有工具，并注册为 AEnvironment tools  
 ✅ **配置驱动** - 通过配置文件管理 MCP server，无需修改代码  
 
+## 项目结构
+
+```
+project/
+├── config.json                      # AEnvironment 配置，环境名和版本号等信息
+├── mcp_config.json                  # MCP servers 配置
+├── Dockerfile                       # Docker 构建文件
+├── requirements.txt                 # Python 依赖
+├── README.md                        # 本文件
+└── src/
+    ├── __init__.py
+    ├── mcp_gateway.py              # MCP Server接入核心实现
+    └── custom_env.py               # 自定义的Tool、Function、Reward实现
+```
+
+## 工作原理
+
+```
+┌──────────────────────────────────────────────────────┐
+│            下游 MCP Servers (mcp_config.json)         │
+│                                                      │
+│   MCP Server 1 (stdio)   MCP Server 2 (http)  ...   │
+└──────────────────────────────────────────────────────┘
+                          ↓
+┌──────────────────────────────────────────────────────┐
+│                 mcp_gateway.py 聚合层                  │
+│                                                      │
+│  1. 读取 mcp_config.json，连接所有下游 MCP Servers     │
+│  2. 调用 list_tools() 发现全部工具                     │
+│  3. 为每个工具创建包装函数，通过 @register_tool 注册    │
+└──────────────────────────────────────────────────────┘
+                          ↓
+┌──────────────────────────────────────────────────────┐
+│              对外暴露为单一 MCP Server                  │
+│         （所有下游工具统一聚合，调用方无感知）            │
+└──────────────────────────────────────────────────────┘
+```
+
 ## 快速开始
 
 > https://compass.llm.test.shopee.io/envhub/getting-started
@@ -62,7 +100,13 @@ def simple_reward(task: str) -> Dict[str, Any]:
 
 支持接入streamable-http和stdio协议的MCP Server
 
-编辑 `mcp_config.json`:
+编辑 `mcp_config.json`，配置要接入的MCP Server
+
+以下两种情况无需修改 Dockerfile：
+- 远程 MCP Server（如 `https://docs.mcp.cloudflare.com/mcp`，通过 streamable-http 接入）
+- 通过 `uvx` / `npx` 运行的 MCP Server（依赖在运行时自动下载）
+
+其他情况需在 Dockerfile 中提前安装好依赖，将耗时操作前置到镜像构建阶段，加速环境启动。
 
 ```json
 {
@@ -103,34 +147,51 @@ def simple_reward(task: str) -> Dict[str, Any]:
 }
 ```
 
-## 项目结构
+## 运行
 
-```
-project/
-├── config.json                      # AEnvironment 配置
-├── mcp_config.json                  # MCP servers 配置
-├── Dockerfile                       # Docker 构建文件
-├── requirements.txt                 # Python 依赖
-├── README.md                        # 本文件
-└── src/
-    ├── __init__.py
-    ├── mcp_gateway.py              # MCP Server接入核心实现
-    └── custom_env.py               # 自定义的Tool、Function、Reward实现
+### 本地测试
+
+执行后会自动打开 MCP Inspector，连接参数如下：
+- **Transport Type**: `Streamable HTTP`
+- **URL**: `http://localhost:8081/mcp`
+
+```bash
+aenv run
 ```
 
-## 工作原理
+### 发布到envhub
 
+```bash
+aenv build --push && aenv push
 ```
-┌─────────────────────────────────────────┐
-│  1. 读取 mcp_config.json                │
-│  2. 启动所有MCP servers                  │
-│  3. 调用 list_tools() 发现工具            │
-│  4. 为每个工具创建包装函数                 │
-│  5. 使用 @register_tool 注册             │
-└─────────────────────────────────────────┘
-                    ↓
-┌─────────────────────────────────────────┐
-│  MCP Server 1    MCP Server 2    ...    │
-│  (duckduckgo)    (filesystem)           │
-└─────────────────────────────────────────┘
+
+
+## 调用环境
+
+```python
+import asyncio
+from aenv import Environment
+
+async def main():
+    # TODO set to real env name
+    env_name = "aenv@1.0.0"
+    # Create environment instance
+    env = Environment(env_name = env_name, ttl="60m")
+
+    # Get available tools list
+    tools = await env.list_tools()
+    print("Successfully obtained tool list:", tools)
+
+    # Call remote tool to execute command
+    result = await env.call_tool(f"{env_name}/search", {"query": "e2b"})
+    print("Execution result:\n", result)
+
+    # Call a function
+    print(await env.call_function("http_test", {"content": "hello world"}))
+
+    # Call a reward function
+    print(await env.call_reward({"task": "test"}))
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
