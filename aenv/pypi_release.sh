@@ -14,6 +14,8 @@ fi
 sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml
 echo "Version updated to $VERSION"
 
+python scripts/build_version.py
+
 # build package and push to pypi
 python -m build
 
