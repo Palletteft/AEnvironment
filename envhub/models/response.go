@@ -148,3 +148,59 @@ func JSONErrorWithData(c *gin.Context, statusCode int, data interface{}) {
 func JSONList(c *gin.Context, items interface{}, total int) {
 	c.JSON(http.StatusOK, NewListResponse(items, total))
 }
+
+// PageResponse 分页响应结构（offset 分页）
+type PageResponse struct {
+	Items    interface{} `json:"items"`
+	Total    int         `json:"total"`
+	Page     int         `json:"page"`
+	PageSize int         `json:"pageSize"`
+}
+
+// CursorPageResponse 游标分页响应结构
+type CursorPageResponse struct {
+	Items      interface{} `json:"items"`
+	NextCursor string      `json:"nextCursor"` // 下一页游标，空表示无更多
+	HasMore    bool        `json:"hasMore"`
+	PageSize   int         `json:"pageSize"`
+}
+
+// NewPageResponse 创建分页响应
+func NewPageResponse(items interface{}, total, page, pageSize int) *Response {
+	return &Response{
+		Success: true,
+		Code:    0,
+		Message: "",
+		Data: &PageResponse{
+			Items:    items,
+			Total:    total,
+			Page:     page,
+			PageSize: pageSize,
+		},
+	}
+}
+
+// NewCursorPageResponse 创建游标分页响应
+func NewCursorPageResponse(items interface{}, nextCursor string, hasMore bool, pageSize int) *Response {
+	return &Response{
+		Success: true,
+		Code:    0,
+		Message: "",
+		Data: &CursorPageResponse{
+			Items:      items,
+			NextCursor: nextCursor,
+			HasMore:    hasMore,
+			PageSize:   pageSize,
+		},
+	}
+}
+
+// JSONPage 分页成功响应
+func JSONPage(c *gin.Context, items interface{}, total, page, pageSize int) {
+	c.JSON(http.StatusOK, NewPageResponse(items, total, page, pageSize))
+}
+
+// JSONCursorPage 游标分页成功响应
+func JSONCursorPage(c *gin.Context, items interface{}, nextCursor string, hasMore bool, pageSize int) {
+	c.JSON(http.StatusOK, NewCursorPageResponse(items, nextCursor, hasMore, pageSize))
+}

@@ -36,6 +36,7 @@ func TestListEnvs_WithVersions(t *testing.T) {
 		_ = storage.Create(ctx, name+"-"+v, env, map[string]string{"name": name, "version": v})
 	}
 
+	// GET /env 服务端接口：返回全部
 	req := httptest.NewRequest(http.MethodGet, "/env", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

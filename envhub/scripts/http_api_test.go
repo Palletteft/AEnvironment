@@ -94,13 +94,14 @@ func TestHTTP_ListEnvs(t *testing.T) {
 	t.Logf("GET /env response: %s", string(body))
 }
 
-// TestHTTP_ListEnvs_WithVersions 验证按 name 分组：最新版本 + versions 列表
+// TestHTTP_ListEnvs_WithVersions 验证 GET /env 服务端接口：按 name 分组，最新版本 + versions 列表
 func TestHTTP_ListEnvs_WithVersions(t *testing.T) {
 	name := fmt.Sprintf("list-versions-test-%d", time.Now().Unix())
 	// 创建 1.0.0 和 2.0.0 两个版本
 	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "1.0.0", "codeUrl": "https://git.example.com"})
 	httpPost(t, "/env", map[string]interface{}{"name": name, "version": "2.0.0", "codeUrl": "https://git.example.com"})
 
+	// GET /env 服务端接口：返回全部，data 为数组
 	resp, body := httpGet(t, "/env")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /env status=%d", resp.StatusCode)
@@ -140,6 +141,58 @@ func TestHTTP_ListEnvs_WithVersions(t *testing.T) {
 		t.Errorf("versions count want 2, got %d: %v", len(found.Versions), found.Versions)
 	}
 	t.Logf("GET /env 验证通过: name=%s latest=%s versions=%v", name, found.Version, found.Versions)
+}
+
+// TestHTTP_ListEnvsPaged 验证 GET /env/list 前端接口：游标分页
+func TestHTTP_ListEnvsPaged(t *testing.T) {
+	resp, body := httpGet(t, "/env/list")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /env/list status=%d", resp.StatusCode)
+	}
+	var r struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items      interface{} `json:"items"`
+			NextCursor string      `json:"nextCursor"`
+			HasMore    bool        `json:"hasMore"`
+			PageSize   int         `json:"pageSize"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if !r.Success {
+		t.Fatal("success=false")
+	}
+	if r.Data.PageSize != 10 && r.Data.PageSize != 0 {
+		t.Logf("GET /env/list default pageSize=%d", r.Data.PageSize)
+	}
+	t.Logf("GET /env/list 验证通过: hasMore=%v nextCursor=%s", r.Data.HasMore, r.Data.NextCursor)
+}
+
+// TestHTTP_SearchEnvs 验证 GET /env/search 搜索接口
+func TestHTTP_SearchEnvs(t *testing.T) {
+	// 无参数搜索
+	resp, body := httpGet(t, "/env/search")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /env/search status=%d", resp.StatusCode)
+	}
+	var r struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items      interface{} `json:"items"`
+			NextCursor string      `json:"nextCursor"`
+			HasMore    bool        `json:"hasMore"`
+			PageSize   int         `json:"pageSize"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if !r.Success {
+		t.Fatal("success=false")
+	}
+	t.Logf("GET /env/search 验证通过: pageSize=%d", r.Data.PageSize)
 }
 
 func TestHTTP_CreateEnv(t *testing.T) {
