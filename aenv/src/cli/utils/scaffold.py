@@ -32,7 +32,7 @@ class ScaffoldParams(ABC):
     version: str
     target_dir: str
     template: str
-    policy: str
+    policy: bool
 
 
 class AEnvScaffold(ABC):
@@ -137,7 +137,7 @@ class LocalScaffold(AEnvScaffold):
         Raises:
             click.ClickException: If template not found or directory already exists
         """
-        force = params.policy == "force"
+        force = params.policy
         target_path = Path(params.target_dir)
 
         # Check if target directory already exists
