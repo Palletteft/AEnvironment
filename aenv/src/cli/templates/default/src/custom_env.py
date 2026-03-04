@@ -15,6 +15,7 @@
 from typing import Any, Dict
 
 from aenv import register_reward, register_tool
+from mcp_gateway import register_mcp_tools
 
 
 @register_tool
@@ -39,3 +40,7 @@ def my_custom_reward(task: str) -> Dict[str, Any]:
         "score": 1.0,
         "raw_output": "hello reward!",
     }
+
+# Register MCP tools at module import time. 
+# DO NOT REMOVE THIS LINE!
+register_mcp_tools()

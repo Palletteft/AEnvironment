@@ -1,1 +1,4 @@
-aenvironment
+--extra-index-url https://pypi.shopee.io/simple/
+shopee-aenvironment
+mcp>=1.26.0
+httpx

@@ -1,7 +1,7 @@
-# This is a test file
-ARG AENV_BASE_REGISTRY=docker.io
-ARG AENV_BASE_IMAGE=aenvironment/base
-ARG AENV_BASE_VERSION=0.1.0
+
+ARG AENV_BASE_REGISTRY=harbor.test.shopeemobile.com
+ARG AENV_BASE_IMAGE=ai-infra/base
+ARG AENV_BASE_VERSION=0.2.1
 
 FROM ${AENV_BASE_REGISTRY}/${AENV_BASE_IMAGE}:${AENV_BASE_VERSION}
 
