@@ -28,35 +28,50 @@ func NewToolsDiscoveryService(instanceService EnvInstanceService, backendClient 
 
 // DiscoverAndUpdateTools runs in a goroutine: create instance -> list_tools -> update envhub -> delete instance.
 func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
+	envKey := fmt.Sprintf("%s-%s", env.Name, env.Version)
+	log.Infof("tools discovery [%s]: start", envKey)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	log.Infof("tools discovery [%s]: creating temp instance", envKey)
 	instance, err := s.instanceService.CreateEnvInstance(env)
 	if err != nil {
-		log.Warnf("tools discovery: failed to create instance for %s-%s: %v", env.Name, env.Version, err)
+		log.Warnf("tools discovery [%s]: failed to create instance: %v", envKey, err)
 		return
 	}
+	log.Infof("tools discovery [%s]: instance created, id=%s ip=%s port=%s", envKey, instance.ID, instance.IP, instance.Port)
 
 	defer func() {
+		log.Infof("tools discovery [%s]: deleting temp instance %s", envKey, instance.ID)
 		if delErr := s.instanceService.DeleteEnvInstance(instance.ID); delErr != nil {
-			log.Warnf("tools discovery: failed to delete instance %s: %v", instance.ID, delErr)
+			log.Warnf("tools discovery [%s]: failed to delete instance %s: %v", envKey, instance.ID, delErr)
+		} else {
+			log.Infof("tools discovery [%s]: instance %s deleted", envKey, instance.ID)
 		}
 	}()
 
 	mcpURL := fmt.Sprintf("http://%s:%s/mcp", instance.IP, instance.Port)
+	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
 
 	tools, err := listMCPTools(ctx, mcpURL)
 	if err != nil {
-		log.Warnf("tools discovery: failed to list tools for %s-%s: %v", env.Name, env.Version, err)
+		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
 		return
 	}
+	log.Infof("tools discovery [%s]: got %d tools", envKey, len(tools))
 
+	log.Infof("tools discovery [%s]: updating envhub", envKey)
 	if err := s.backendClient.UpdateEnvTools(env.Name, env.Version, tools); err != nil {
-		log.Warnf("tools discovery: failed to update tools for %s-%s: %v", env.Name, env.Version, err)
+		log.Warnf("tools discovery [%s]: failed to update envhub: %v", envKey, err)
 		return
 	}
 
-	log.Infof("tools discovery: updated %d tools for %s-%s", len(tools), env.Name, env.Version)
+	toolNames := make([]string, len(tools))
+	for i, t := range tools {
+		toolNames[i] = t.Name
+	}
+	log.Infof("tools discovery [%s]: done, tools=%v", envKey, toolNames)
 }
 
 // listMCPTools connects to the MCP server, initializes the session, and returns all tools.
@@ -65,17 +80,19 @@ func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
+			wait := time.Duration(attempt*5) * time.Second
+			log.Debugf("tools discovery: retry attempt %d, waiting %s before next try", attempt+1, wait)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt*5) * time.Second):
+			case <-time.After(wait):
 			}
 		}
 
 		tools, err := doListTools(ctx, mcpURL)
 		if err != nil {
 			lastErr = err
-			log.Debugf("tools discovery: attempt %d failed: %v", attempt+1, err)
+			log.Debugf("tools discovery: attempt %d/%d failed: %v", attempt+1, 5, err)
 			continue
 		}
 		return tools, nil
