@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // EnvStatus environment status enumeration
@@ -93,20 +95,20 @@ type Artifact struct {
 
 // Env environment information
 type Env struct {
-	ID           string                 `json:"id"`            // Identifier id (logical key: name-version)
-	Name         string                 `json:"name"`          // Environment name
-	DeployType   string                 `json:"deploy_type"`   // 部署类型，例如 docker / k8s / firecracker / local
-	Owner        string                 `json:"owner"`         // 环境所有者
-	Description  string                 `json:"description"`   // Environment description
-	Version      string                 `json:"version"`       // Version
-	Tags         []string               `json:"tags"`          // Tags
-	CodeURL      string                 `json:"code_url"`      // Code
-	Status       EnvStatus              `json:"status"`        // Status
-	Artifacts    []Artifact             `json:"artifacts"`     // Artifact information list
-	BuildConfig  map[string]interface{} `json:"build_config"`  // Build configuration
-	TestConfig   map[string]interface{} `json:"test_config"`   // Test configuration
-	DeployConfig map[string]interface{} `json:"deploy_config"` // Deploy configuration
-	Tools        []interface{}          `json:"tools,omitempty"` // 环境可执行工具声明
+	ID           string                 `json:"id"`              // Identifier id (logical key: name-version)
+	Name         string                 `json:"name"`            // Environment name
+	DeployType   string                 `json:"deploy_type"`     // 部署类型，例如 docker / k8s / firecracker / local
+	Owner        string                 `json:"owner"`           // 环境所有者
+	Description  string                 `json:"description"`     // Environment description
+	Version      string                 `json:"version"`         // Version
+	Tags         []string               `json:"tags"`            // Tags
+	CodeURL      string                 `json:"code_url"`        // Code
+	Status       EnvStatus              `json:"status"`          // Status
+	Artifacts    []Artifact             `json:"artifacts"`       // Artifact information list
+	BuildConfig  map[string]interface{} `json:"build_config"`    // Build configuration
+	TestConfig   map[string]interface{} `json:"test_config"`     // Test configuration
+	DeployConfig map[string]interface{} `json:"deploy_config"`   // Deploy configuration
+	Tools        []mcp.Tool             `json:"tools,omitempty"` // 环境可执行工具声明
 	CreatedAt    time.Time              `json:"created_at,omitempty"`
 	UpdatedAt    time.Time              `json:"updated_at,omitempty"`
 }
