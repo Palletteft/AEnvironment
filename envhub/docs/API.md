@@ -195,9 +195,11 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 **响应**: `{ "success": true, "data": true }`
 
+**参数校验**: `name` 和 `version` 为必填项，未传或为空时返回 400。
+
 **错误**:
+- `400 Bad Request`: 请求格式错误 / 缺少必填参数 name 或 version
 - `409 Conflict`: 同名同版本环境已存在
-- `400 Bad Request`: 请求格式错误
 
 ---
 
@@ -221,12 +223,20 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-### 1.6 获取环境详情
+### 1.6 获取环境最新版本
+
+**用途**: 不指定版本号，直接获取该环境的最新版本详情及所有版本列表。
 
 | 项目 | 说明 |
 |------|------|
 | 方法 | `GET` |
-| 路径 | `/env/{name}/{version}` |
+| 路径 | `/env/{name}` |
+
+**请求示例**:
+
+```
+GET /env/prod
+```
 
 **响应示例**:
 
@@ -236,9 +246,10 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
   "code": 0,
   "message": "",
   "data": {
-    "id": "prod-1.0.0",
+    "id": "prod-2.0.0",
     "name": "prod",
-    "version": "1.0.0",
+    "version": "2.0.0",
+    "versions": ["2.0.0", "1.0.0"],
     "deploy_type": "docker",
     "owner": "",
     "description": "",
@@ -255,9 +266,56 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 }
 ```
 
+**说明**: 自动选取语义版本号最大的版本。响应中 `versions` 字段包含该环境的所有版本号（降序）。
+
 ---
 
-### 1.7 检查环境是否存在
+### 1.7 获取环境指定版本
+
+| 项目 | 说明 |
+|------|------|
+| 方法 | `GET` |
+| 路径 | `/env/{name}/{version}` |
+
+**请求示例**:
+
+```
+GET /env/prod/1.0.0
+```
+
+**响应示例**:
+
+```json
+{
+  "success": true,
+  "code": 0,
+  "message": "",
+  "data": {
+    "id": "prod-1.0.0",
+    "name": "prod",
+    "version": "1.0.0",
+    "versions": ["2.0.0", "1.0.0"],
+    "deploy_type": "docker",
+    "owner": "",
+    "description": "",
+    "tags": ["production"],
+    "code_url": "https://git.example.com/repo",
+    "status": 8,
+    "artifacts": [],
+    "build_config": {},
+    "test_config": {},
+    "deploy_config": {},
+    "created_at": "2025-01-01T00:00:00Z",
+    "updated_at": "2025-01-01T00:00:00Z"
+  }
+}
+```
+
+**说明**: 返回指定版本的详情。响应中同样包含 `versions` 字段。
+
+---
+
+### 1.8 检查环境是否存在（原 1.7）
 
 | 项目 | 说明 |
 |------|------|
@@ -280,7 +338,7 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-### 1.8 获取环境状态
+### 1.9 获取环境状态
 
 | 项目 | 说明 |
 |------|------|
@@ -302,7 +360,7 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-### 1.9 发布环境
+### 1.10 发布环境
 
 | 项目 | 说明 |
 |------|------|
@@ -318,7 +376,7 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-### 1.10 获取环境存储签名 URL
+### 1.11 获取环境存储签名 URL
 
 | 项目 | 说明 |
 |------|------|
@@ -331,7 +389,7 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-### 1.11 ACI 构建回调
+### 1.12 ACI 构建回调
 
 | 项目 | 说明 |
 |------|------|
@@ -395,7 +453,130 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 
 ---
 
-## 四、数据模型
+## 四、代码浏览 API（Pipeline）
+
+### 4.1 获取代码文件树
+
+**用途**: 浏览存储在 S3 中的代码快照目录结构，供前端展示文件树。
+
+| 项目 | 说明 |
+|------|------|
+| 方法 | `GET` |
+| 路径 | `/pipeline/tree` |
+| 参数 | 见下表 |
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| s3_path | string | 是 | - | S3 路径，如 `s3://pipeline_code/ns/repo/v001` |
+| path | string | 否 | `""` | 子目录相对路径，默认为根目录 |
+| max_depth | int | 否 | `3` | 递归深度，范围 1-6 |
+
+**请求示例**:
+
+```
+GET /pipeline/tree?s3_path=s3://pipeline_code/myenv/v1
+GET /pipeline/tree?s3_path=s3://pipeline_code/myenv/v1&path=src&max_depth=2
+```
+
+**响应示例**:
+
+```json
+{
+  "success": true,
+  "code": 0,
+  "message": "",
+  "data": {
+    "s3_path": "s3://pipeline_code/myenv/v1",
+    "path": "",
+    "tree": [
+      {
+        "name": "src",
+        "type": "folder",
+        "path": "src",
+        "children": [
+          {
+            "name": "models",
+            "type": "folder",
+            "path": "src/models",
+            "children": [
+              { "name": "__init__.py", "type": "file", "path": "src/models/__init__.py" },
+              { "name": "user.py", "type": "file", "path": "src/models/user.py" }
+            ],
+            "children_loaded": true
+          },
+          { "name": "app.py", "type": "file", "path": "src/app.py" },
+          { "name": "utils.py", "type": "file", "path": "src/utils.py" }
+        ],
+        "children_loaded": true
+      },
+      { "name": "main.py", "type": "file", "path": "main.py" },
+      { "name": "README.md", "type": "file", "path": "README.md" },
+      { "name": "requirements.txt", "type": "file", "path": "requirements.txt" }
+    ]
+  }
+}
+```
+
+**节点字段说明**:
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| name | string | 文件/文件夹名 |
+| type | string | `file` 或 `folder` |
+| path | string | 相对于 S3 prefix 的完整路径 |
+| children | []node | 子节点（仅 folder） |
+| children_loaded | bool | 子节点是否已加载（超出 max_depth 时为 false） |
+
+**排序规则**: 文件夹在前，文件在后，同类型按名称字母排序。
+
+---
+
+### 4.2 获取代码文件内容
+
+**用途**: 读取 S3 中某个文件的文本内容，供前端代码预览。
+
+| 项目 | 说明 |
+|------|------|
+| 方法 | `GET` |
+| 路径 | `/pipeline/file` |
+| 参数 | 见下表 |
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| s3_path | string | 是 | S3 路径，如 `s3://pipeline_code/ns/repo/v001` |
+| file_path | string | 是 | 文件相对路径，如 `src/app.py` |
+
+**请求示例**:
+
+```
+GET /pipeline/file?s3_path=s3://pipeline_code/myenv/v1&file_path=main.py
+```
+
+**响应示例**:
+
+```json
+{
+  "success": true,
+  "code": 0,
+  "message": "",
+  "data": {
+    "s3_path": "s3://pipeline_code/myenv/v1",
+    "file_path": "main.py",
+    "content": "print('hello world')\n"
+  }
+}
+```
+
+**安全限制**: `file_path` 不允许包含 `..`，不允许前后有空格。
+
+**错误**:
+- `400 Bad Request`: 缺少必填参数或 file_path 不合法
+- `502 Bad Gateway`: S3 读取失败（如文件不存在）
+- `503 Service Unavailable`: OSS/S3 未配置
+
+---
+
+## 五、数据模型
 
 ### Env 环境对象
 
@@ -433,9 +614,19 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 | type | string | 类型 |
 | content | string | 内容 |
 
+### PipelineTreeNode 文件树节点
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| name | string | 文件/文件夹名称 |
+| type | string | `file` 或 `folder` |
+| path | string | 相对于 S3 prefix 的路径 |
+| children | []PipelineTreeNode | 子节点列表（仅 folder，可选） |
+| children_loaded | bool | 子节点是否已加载（超出 max_depth 时为 false） |
+
 ---
 
-## 五、HTTP 状态码
+## 六、HTTP 状态码
 
 | 状态码 | 说明 |
 |--------|------|

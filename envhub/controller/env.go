@@ -64,6 +64,10 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 	// Create environment
 	r.POST("/env", ctrl.CreateEnv)
 
+	// Pipeline code browser
+	r.GET("/pipeline/tree", ctrl.GetPipelineTree)
+	r.GET("/pipeline/file", ctrl.GetPipelineFile)
+
 	envGroup := r.Group("/env")
 	{
 		// Get environment latest version (no version in path)
@@ -135,6 +139,15 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Invalid request format: "+err.Error())
+		return
+	}
+
+	if strings.TrimSpace(req.Name) == "" {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Missing required parameter: name")
+		return
+	}
+	if strings.TrimSpace(req.Version) == "" {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Missing required parameter: version")
 		return
 	}
 
@@ -581,15 +594,15 @@ func (ctrl *EnvController) PresignEnv(c *gin.Context) {
 	}
 	name := c.Param("name")
 	version := c.Param("version")
-	//style := c.Query("style")
+	style := c.Query("style")
 
 	key := fmt.Sprintf("%s-%s", name, version)
-	//url, err := ctrl.ossStorage.PresignEnv(key, style)
-	//if err != nil {
-	//	models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
-	//	return
-	//}
-	models.JSONSuccess(c, key)
+	url, err := ctrl.ossStorage.PresignEnv(key, style)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	models.JSONSuccess(c, url)
 }
 
 func (ctrl *EnvController) AciCallback(c *gin.Context) {

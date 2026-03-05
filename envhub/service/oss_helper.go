@@ -19,25 +19,28 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
-	"log"
 	"os"
 
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
+	"github.com/aws/aws-sdk-go/aws"
+	awscreds "github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/s3"
+
+	"envhub/models"
 )
 
 // ========== 接口定义 ==========
 
-// OssService defines the interface for generating presigned URLs
+// OssService defines the interface for S3/OSS operations
 type OssService interface {
-	// PresignEnv generates a presigned URL for environment storage
-	// env: environment key (e.g., "project-1.0.0")
-	// style: "read" for download, empty for upload
 	PresignEnv(env string, style string) (string, error)
+	ListTree(ctx context.Context, s3Path, path string, maxDepth int) ([]*models.PipelineTreeNode, error)
+	GetFileContent(ctx context.Context, s3Path, filePath string) (string, error)
 }
 
-// OssConfig holds OSS configuration
+// OssConfig holds S3-compatible storage configuration
 type OssConfig struct {
 	Endpoint  string
 	Bucket    string
@@ -47,11 +50,11 @@ type OssConfig struct {
 	SecretKey string
 }
 
-// LoadOssConfigFromEnv loads OSS configuration from environment variables
+// LoadOssConfigFromEnv loads configuration from environment variables
 func LoadOssConfigFromEnv() *OssConfig {
 	config := &OssConfig{
 		Endpoint:  getEnvOrDefault("OSS_ENDPOINT", "https://proxy.uss.s3.sz.shopee.io"),
-		Bucket:    getEnvOrDefault("OSS_BUCKET", "aenvironment"),
+		Bucket:    getEnvOrDefault("OSS_BUCKET", "llm_env"),
 		KeyPrefix: getEnvOrDefault("OSS_KEY_PREFIX", "aenv"),
 		Region:    getEnvOrDefault("OSS_REGION", "default"),
 		AccessKey: getEnvOrDefault("OSS_ACCESS_KEY_ID", "50074957"),
@@ -67,102 +70,73 @@ func getEnvOrDefault(key, defaultValue string) string {
 	return defaultValue
 }
 
-// IsOssConfigured checks if OSS is properly configured
+// IsOssConfigured checks if storage is properly configured
 func IsOssConfigured(config *OssConfig) bool {
-	// OSS is considered configured if Bucket is set
-	// Endpoint and credentials can be optional (using default endpoint or env vars)
 	return config.Bucket != ""
 }
 
-func makeOssClient(config *OssConfig) (*oss.Client, error) {
-	var provider credentials.CredentialsProvider
-
-	// Use static credentials if provided, otherwise fall back to environment variables
-	if config.AccessKey != "" && config.SecretKey != "" {
-		provider = credentials.NewStaticCredentialsProvider(config.AccessKey, config.SecretKey)
-	} else {
-		provider = credentials.NewEnvironmentVariableCredentialsProvider()
+func makeS3Client(config *OssConfig) (*s3.S3, error) {
+	sess, err := session.NewSession(&aws.Config{
+		Region:           aws.String(config.Region),
+		Endpoint:         aws.String(config.Endpoint),
+		Credentials:      awscreds.NewStaticCredentials(config.AccessKey, config.SecretKey, ""),
+		S3ForcePathStyle: aws.Bool(true),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create S3 session: %w", err)
 	}
-
-	cfg := oss.LoadDefaultConfig().
-		WithCredentialsProvider(provider).
-		WithRegion(config.Region)
-
-	if config.Endpoint != "" {
-		cfg = cfg.WithEndpoint(config.Endpoint)
-	}
-
-	cfg = cfg.WithSignatureVersion(oss.SignatureVersionV1)
-	return oss.NewClient(cfg), nil
+	return s3.New(sess), nil
 }
 
-func makeEnvUploadRequest(config *OssConfig, envName string) *oss.PutObjectRequest {
-	objectName := config.KeyPrefix + "/" + envName + ".tar"
-	return &oss.PutObjectRequest{
-		Bucket: oss.Ptr(config.Bucket),
-		Key:    oss.Ptr(objectName),
-		Acl:    oss.ObjectACLPublicReadWrite,
-	}
-}
+// ---------------------------------------------------------------------------
+// Global S3 client (lazy init, used by readConfig / data_service)
+// ---------------------------------------------------------------------------
 
-func makeEnvReadRequest(config *OssConfig, envName string) *oss.GetObjectRequest {
-	objectName := config.KeyPrefix + "/" + envName + ".tar"
-	return &oss.GetObjectRequest{
-		Bucket: oss.Ptr(config.Bucket),
-		Key:    oss.Ptr(objectName),
-	}
-}
-
-// Global OSS client and config (initialized on first use)
 var (
-	globalOssClient  *oss.Client
-	globalOssConfig  *OssConfig
-	ossClientInitErr error
+	globalS3Client  *s3.S3
+	globalOssConfig *OssConfig
+	s3ClientInitErr error
 )
 
-// initGlobalOssClient initializes global OSS client from environment
-func initGlobalOssClient() {
-	if globalOssClient != nil || globalOssConfig != nil {
+func initGlobalS3Client() {
+	if globalS3Client != nil || globalOssConfig != nil {
 		return
 	}
 	globalOssConfig = LoadOssConfigFromEnv()
-	// Only initialize client if OSS is configured
 	if IsOssConfigured(globalOssConfig) {
-		globalOssClient, ossClientInitErr = makeOssClient(globalOssConfig)
+		globalS3Client, s3ClientInitErr = makeS3Client(globalOssConfig)
 	}
 }
 
-// GetGlobalOssClient returns the global OSS client (initialized from environment)
-func GetGlobalOssClient() (*oss.Client, error) {
-	initGlobalOssClient()
-	return globalOssClient, ossClientInitErr
+// GetGlobalS3Client returns the global S3 client (initialized from environment)
+func GetGlobalS3Client() (*s3.S3, error) {
+	initGlobalS3Client()
+	return globalS3Client, s3ClientInitErr
 }
 
 // GetGlobalOssConfig returns the global OSS config (initialized from environment)
 func GetGlobalOssConfig() *OssConfig {
-	initGlobalOssClient()
+	initGlobalS3Client()
 	return globalOssConfig
 }
 
 func readConfig(key string) string {
-	initGlobalOssClient()
-	// Return empty string if OSS is not configured or client initialization failed
-	if globalOssClient == nil || ossClientInitErr != nil || !IsOssConfigured(globalOssConfig) {
+	initGlobalS3Client()
+	if globalS3Client == nil || s3ClientInitErr != nil || !IsOssConfigured(globalOssConfig) {
 		return ""
 	}
 
-	configFile, err := globalOssClient.OpenFile(context.TODO(), globalOssConfig.Bucket, globalOssConfig.KeyPrefix+key)
+	result, err := globalS3Client.GetObjectWithContext(context.TODO(), &s3.GetObjectInput{
+		Bucket: aws.String(globalOssConfig.Bucket),
+		Key:    aws.String(globalOssConfig.KeyPrefix + key),
+	})
 	if err != nil {
 		return ""
 	}
-	defer func() {
-		if closeErr := configFile.Close(); closeErr != nil {
-			log.Printf("failed to close config file: %v", closeErr)
-		}
-	}()
+	defer result.Body.Close()
 
 	var buffer bytes.Buffer
-	_, err = io.Copy(&buffer, configFile)
+	_, err = io.Copy(&buffer, result.Body)
 	if err != nil {
 		return ""
 	}
