@@ -441,6 +441,22 @@ func (s *RedisEnvStorage) ListAll(ctx context.Context, labels map[string]string)
 	return result, nil
 }
 
+// ListVersionsByName returns all version strings for a given environment name
+func (s *RedisEnvStorage) ListVersionsByName(ctx context.Context, name string) ([]string, error) {
+	keys, err := s.client.SMembers(ctx, s.indexKey).Result()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list env keys: %w", err)
+	}
+	var versions []string
+	for _, key := range keys {
+		n, v, ok := parseKeyFromRedisKey(key)
+		if ok && n == name {
+			versions = append(versions, v)
+		}
+	}
+	return versions, nil
+}
+
 // Watch watches for Env changes (Redis implementation does not support this yet)
 func (s *RedisEnvStorage) Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error) {
 	return nil, fmt.Errorf("redis env storage does not support watch")
