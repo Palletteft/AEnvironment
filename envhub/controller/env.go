@@ -66,6 +66,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 
 	envGroup := r.Group("/env")
 	{
+		// Get environment latest version (no version in path)
+		envGroup.GET("/:name", ctrl.GetEnvLatest)
+
 		// Check if EnvName exists
 		envGroup.GET("/:name/:version/exists", ctrl.EnvExists)
 
@@ -316,21 +319,56 @@ func (ctrl *EnvController) ReleaseEnv(c *gin.Context) {
 	models.JSONSuccess(c, true)
 }
 
-// GetEnvByVersion gets environment by version
-// GET /env/{name}/{version}
-func (ctrl *EnvController) GetEnvByVersion(c *gin.Context) {
+// GetEnvLatest returns the latest version of an environment along with all available versions.
+// GET /env/{name}
+func (ctrl *EnvController) GetEnvLatest(c *gin.Context) {
 	name := c.Param("name")
-	version := c.Param("version")
 
-	key := fmt.Sprintf("%s-%s", name, version)
+	versions, err := ctrl.storage.ListVersionsByName(c.Request.Context(), name)
+	if err != nil || len(versions) == 0 {
+		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
+		return
+	}
+	sortVersions(versions)
 
+	key := fmt.Sprintf("%s-%s", name, versions[0])
 	env, _, err := ctrl.storage.Get(c.Request.Context(), key)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
 		return
 	}
 
-	models.JSONSuccess(c, env)
+	models.JSONSuccess(c, &EnvWithVersions{
+		Env:      env,
+		Versions: versions,
+	})
+}
+
+// GetEnvByVersion gets environment by version.
+// GET /env/{name}/{version}
+// The response includes a "versions" array listing all available versions.
+func (ctrl *EnvController) GetEnvByVersion(c *gin.Context) {
+	name := c.Param("name")
+	version := c.Param("version")
+
+	versions, err := ctrl.storage.ListVersionsByName(c.Request.Context(), name)
+	if err != nil || len(versions) == 0 {
+		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
+		return
+	}
+	sortVersions(versions)
+
+	key := fmt.Sprintf("%s-%s", name, version)
+	env, _, err := ctrl.storage.Get(c.Request.Context(), key)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment version not found")
+		return
+	}
+
+	models.JSONSuccess(c, &EnvWithVersions{
+		Env:      env,
+		Versions: versions,
+	})
 }
 
 // EnvWithVersions 环境详情 + 该环境所有版本号列表

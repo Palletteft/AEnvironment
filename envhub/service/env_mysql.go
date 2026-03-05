@@ -431,6 +431,18 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 	return names, hasMore, nil
 }
 
+// ListVersionsByName returns all version strings for a given environment name
+func (s *MySQLEnvStorage) ListVersionsByName(ctx context.Context, name string) ([]string, error) {
+	var versions []string
+	database := db.Client.GetReadDB(ctx)
+	if err := database.Model(&dao.EnvEnvironment{}).
+		Where("name = ?", name).
+		Pluck("version", &versions).Error; err != nil {
+		return nil, fmt.Errorf("failed to list versions for %s: %w", name, err)
+	}
+	return versions, nil
+}
+
 // Watch watches for Env changes (MySQL implementation does not support this yet)
 func (s *MySQLEnvStorage) Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error) {
 	return nil, fmt.Errorf("mysql env storage does not support watch")

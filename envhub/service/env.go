@@ -49,6 +49,8 @@ type EnvStorage interface {
 	ListByNames(ctx context.Context, names []string) ([]*models.Env, error)
 	// SearchNamesPaginated 搜索：按 name 模糊匹配、tag 精确匹配，游标分页
 	SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) (names []string, hasMore bool, err error)
+	// ListVersionsByName 返回指定 name 的所有版本号
+	ListVersionsByName(ctx context.Context, name string) ([]string, error)
 	Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error)
 }
 
