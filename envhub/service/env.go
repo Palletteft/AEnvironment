@@ -19,10 +19,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
-	"envhub/models" // Replace with your actual package path
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/service/s3"
 
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
+	"envhub/models"
 )
 
 // WatchClient defines the interface for watching changes
@@ -55,7 +57,7 @@ type EnvStorage interface {
 }
 
 type OssStorage struct {
-	client *oss.Client
+	client *s3.S3
 	config *OssConfig
 }
 
@@ -64,7 +66,7 @@ func NewOssStorage(config *OssConfig) (OssService, error) {
 	if !IsOssConfigured(config) {
 		return nil, nil
 	}
-	client, err := makeOssClient(config)
+	client, err := makeS3Client(config)
 	if err != nil {
 		return nil, err
 	}
@@ -74,22 +76,27 @@ func NewOssStorage(config *OssConfig) (OssService, error) {
 	}, nil
 }
 
-// PresignEnv generates a presigned URL for environment storage
-// Implements OssService interface
-func (oss *OssStorage) PresignEnv(env string, style string) (string, error) {
-	if oss == nil {
+const presignExpiry = 15 * time.Minute
+
+// PresignEnv generates a presigned URL for environment storage.
+// style: "read" for download, anything else for upload.
+func (s *OssStorage) PresignEnv(env string, style string) (string, error) {
+	if s == nil {
 		return "", fmt.Errorf("OSS storage is not configured")
 	}
-	var request any
+	objectName := s.config.KeyPrefix + "/" + env + ".tar"
+
 	if style == "read" {
-		request = makeEnvReadRequest(oss.config, env)
-	} else {
-		request = makeEnvUploadRequest(oss.config, env)
+		req, _ := s.client.GetObjectRequest(&s3.GetObjectInput{
+			Bucket: aws.String(s.config.Bucket),
+			Key:    aws.String(objectName),
+		})
+		return req.Presign(presignExpiry)
 	}
-	envPresign, err := oss.client.Presign(context.TODO(), request)
-	if err != nil {
-		return "", err
-	}
-	//expiration := envPresign.Expiration
-	return envPresign.URL, nil
+
+	req, _ := s.client.PutObjectRequest(&s3.PutObjectInput{
+		Bucket: aws.String(s.config.Bucket),
+		Key:    aws.String(objectName),
+	})
+	return req.Presign(presignExpiry)
 }
