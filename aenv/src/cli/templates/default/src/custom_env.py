@@ -14,23 +14,31 @@
 
 from typing import Any, Dict
 
-from aenv import register_reward, register_tool
+from aenv import register_reward, register_tool, register_function
 from mcp_gateway import register_mcp_tools
 
 
-@register_tool
-def my_custom_echo_env(content: str) -> Dict[str, Any]:
+# 参考这个实现自定义的tool
+# @register_tool
+# def my_custom_echo_env(content: str) -> Dict[str, Any]:
+#     """
+#     Tool description for your custom env.
+
+#     Args:
+#         content: echo whatever you want
+
+#     Returns:
+#         Dictionary with results
+#     """
+#     return {"result": f"{content}"}
+
+# Optional functions, you can remove them if you don't need them.
+@register_function
+def http_test(content: str) -> str:
     """
-    Tool description for your custom env.
-
-    Args:
-        content: echo whatever you want
-
-    Returns:
-        Dictionary with results
+    Test HTTP request
     """
-    return {"result": f"{content}"}
-
+    return "hello world" + content
 
 @register_reward
 def my_custom_reward(task: str) -> Dict[str, Any]:
