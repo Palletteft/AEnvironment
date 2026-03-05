@@ -17,6 +17,7 @@ limitations under the License.
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"api-service/models"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 type BackendClientInterface interface {
@@ -210,6 +212,39 @@ func (c *BackendClient) ValidateToken(token string) (*backendmodel.Token, error)
 	})
 
 	return tokenValue, nil
+}
+
+// UpdateEnvTools updates the tools field of an environment in envhub
+// PUT /env/{name}/{version} with only tools field
+func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) error {
+	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
+
+	body, err := json.Marshal(map[string]interface{}{"tools": tools})
+	if err != nil {
+		return fmt.Errorf("failed to marshal tools: %v", err)
+	}
+
+	httpReq, err := http.NewRequest("PUT", url, bytes.NewBuffer(body))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %v", err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Printf("failed to close response body: %v", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
+	}
+	return nil
 }
 
 func (c *BackendClient) SearchDatasource(scenario, key string) (string, error) {

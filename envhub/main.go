@@ -47,8 +47,9 @@ var (
 	redisDB        int
 	redisKeyPrefix string
 
-	templateId  string
-	callbackURL string
+	templateId     string
+	callbackURL    string
+	apiServiceAddr string
 )
 
 func init() {
@@ -62,6 +63,7 @@ func init() {
 	pflag.StringVar(&redisKeyPrefix, "redis-key-prefix", "env", "Redis key prefix for env data")
 	pflag.StringVar(&templateId, "template-id", "", "Template ID for pipeline or workflow (optional)")
 	pflag.StringVar(&callbackURL, "callback-url", "", "Callback URL to notify after operation completion (optional)")
+	pflag.StringVar(&apiServiceAddr, "api-service-addr", "https://compass.llm.test.shopee.io/aenv-api-service", "api-service address for tools discovery (optional, e.g. http://localhost:8080)")
 }
 
 func main() {
@@ -113,8 +115,13 @@ func main() {
 		}
 	}
 
+	var toolsTrigger service.ToolsDiscoveryTrigger
+	if apiServiceAddr != "" {
+		toolsTrigger = service.NewAPIServiceToolsTrigger(apiServiceAddr)
+	}
+
 	// Initialize controllers
-	envController := controller.NewEnvController(envStorage, ossStorage, ciTrigger)
+	envController := controller.NewEnvController(envStorage, ossStorage, ciTrigger, toolsTrigger)
 
 	healthController := controller.NewHealthController(metrics, healthChecker)
 	dataController := controller.NewDatasourceController()

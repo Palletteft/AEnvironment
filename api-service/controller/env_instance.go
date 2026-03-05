@@ -29,9 +29,10 @@ import (
 
 // EnvInstanceController handles EnvInstance operations
 type EnvInstanceController struct {
-	envInstanceService service.EnvInstanceService // use interface
-	backendClient      *service.BackendClient
-	redisClient        *service.RedisClient
+	envInstanceService    service.EnvInstanceService // use interface
+	backendClient         *service.BackendClient
+	redisClient           *service.RedisClient
+	toolsDiscoveryService *service.ToolsDiscoveryService
 }
 
 // NewEnvInstanceController creates a new EnvInstance controller instance
@@ -41,9 +42,10 @@ func NewEnvInstanceController(
 	redisClient *service.RedisClient,
 ) *EnvInstanceController {
 	return &EnvInstanceController{
-		envInstanceService: envInstanceService,
-		backendClient:      backendClient,
-		redisClient:        redisClient,
+		envInstanceService:    envInstanceService,
+		backendClient:         backendClient,
+		redisClient:           redisClient,
+		toolsDiscoveryService: service.NewToolsDiscoveryService(envInstanceService, backendClient),
 	}
 }
 
@@ -233,6 +235,27 @@ func (ctrl *EnvInstanceController) ListEnvInstances(c *gin.Context) {
 		return
 	}
 	backendmodels.JSONSuccess(c, instances)
+}
+
+// DiscoverTools triggers tools discovery for the specified env in the background.
+// POST /env/:name/:version/tools
+func (ctrl *EnvInstanceController) DiscoverTools(c *gin.Context) {
+	name := c.Param("name")
+	version := c.Param("version")
+
+	backendEnv, err := ctrl.backendClient.GetEnvByVersion(name, version)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 500, "failed to find environment: "+err.Error())
+		return
+	}
+	if backendEnv == nil {
+		backendmodels.JSONErrorWithMessage(c, 404, "environment not found")
+		return
+	}
+
+	go ctrl.toolsDiscoveryService.DiscoverAndUpdateTools(backendEnv)
+
+	backendmodels.JSONSuccess(c, true)
 }
 
 func (ctrl *EnvInstanceController) Warmup(c *gin.Context) {

@@ -25,22 +25,25 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"envhub/models"
 	"envhub/service"
 )
 
 type EnvController struct {
-	storage    service.EnvStorage
-	ossStorage service.OssService
-	ciTrigger  service.CITrigger
+	storage      service.EnvStorage
+	ossStorage   service.OssService
+	ciTrigger    service.CITrigger
+	toolsTrigger service.ToolsDiscoveryTrigger
 }
 
-func NewEnvController(storage service.EnvStorage, ossStorage service.OssService, ciTrigger service.CITrigger) *EnvController {
+func NewEnvController(storage service.EnvStorage, ossStorage service.OssService, ciTrigger service.CITrigger, toolsTrigger service.ToolsDiscoveryTrigger) *EnvController {
 	return &EnvController{
-		storage:    storage,
-		ossStorage: ossStorage,
-		ciTrigger:  ciTrigger,
+		storage:      storage,
+		ossStorage:   ossStorage,
+		ciTrigger:    ciTrigger,
+		toolsTrigger: toolsTrigger,
 	}
 }
 
@@ -189,6 +192,11 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 		go ctrl.ciTrigger.Trigger(env)
 	}
 
+	// if image is already present in artifacts, trigger tools discovery directly
+	if ctrl.toolsTrigger != nil && env.GetImage() != "" {
+		go ctrl.toolsTrigger.Trigger(env)
+	}
+
 	models.JSONSuccess(c, true)
 }
 
@@ -223,6 +231,7 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		Artifacts    []models.Artifact      `json:"artifacts"`
 		Status       string                 `json:"status"`
 		CodeUrl      string                 `json:"codeUrl"`
+		Tools        []mcp.Tool             `json:"tools"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -250,6 +259,9 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	}
 	if req.Status != "" {
 		env.Status = models.EnvStatusByName(req.Status)
+	}
+	if req.Tools != nil {
+		env.Tools = req.Tools
 	}
 	env.UpdatedAt = time.Now()
 
@@ -677,5 +689,9 @@ func (ctrl *EnvController) AciCallback(c *gin.Context) {
 	if err := ctrl.storage.Update(c.Request.Context(), key, env, resourceVersion, labels); err != nil {
 		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	if ctrl.toolsTrigger != nil {
+		go ctrl.toolsTrigger.Trigger(env)
 	}
 }
