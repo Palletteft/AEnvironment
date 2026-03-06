@@ -66,7 +66,12 @@ class ArchiveTool:
         if output_path is None:
             timestamp = int(time.time())
             filename = f"{source_path.name}_{timestamp}.tar.{compression}"
-            output_path = str(Path(tempfile.gettempdir()) / filename)
+            # Use /tmp or user's temp directory, never root
+            temp_dir = tempfile.gettempdir()
+            if temp_dir == '/' or not os.access(temp_dir, os.W_OK):
+                # Fallback to /tmp if gettempdir returns root or is not writable
+                temp_dir = '/tmp'
+            output_path = str(Path(temp_dir) / filename)
 
         # Exclude patterns
         exclude_set = set(exclude_patterns or [])

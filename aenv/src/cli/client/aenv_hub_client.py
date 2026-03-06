@@ -304,10 +304,36 @@ class AEnvHubClient:
         )
         return response.get("environments", [])
 
-    def apply_sign_url(self, name, version, style=None):
-        suffix = f"?style={style}" if style else ""
+    def apply_sign_url(self, name, version, style=None, file=None):
+        params = {}
+        if style:
+            params["style"] = style
+        if file:
+            params["file"] = file
+        suffix = ("?" + "&".join(f"{k}={v}" for k, v in params.items())) if params else ""
         endpoint = f"/env/{name}/{version}/sign{suffix}"
         response = self._make_request("POST", endpoint)
+        return response
+    
+    def push_to_gitlab(self, name, version, tag=None, branch="main"):
+        """
+        Request envhub to push code to GitLab.
+        
+        Args:
+            name: Environment name
+            version: Environment version
+            tag: Optional Git tag
+            branch: Git branch (default: main)
+            
+        Returns:
+            Dict with GitLab repository URL and commit info
+        """
+        data = {
+            "tag": tag,
+            "branch": branch,
+        }
+        endpoint = f"/env/{name}/{version}/gitlab-push"
+        response = self._make_request("POST", endpoint, data=data)
         return response
 
     _singleton_instance = None

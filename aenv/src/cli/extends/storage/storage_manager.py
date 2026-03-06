@@ -18,14 +18,15 @@ import tarfile
 import tempfile
 import zipfile
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
 import requests
 
 from cli.client.aenv_hub_client import AEnvHubClient
-from cli.utils.archive_tool import TempArchive
 from cli.utils.cli_config import get_config_manager
 
 
@@ -411,25 +412,46 @@ class AEnvHubStorage(Storage):
         custom = config.get("custom", {})
         prefix = custom.get("prefix", "")
 
-        work_dir = context.src_url
+        work_dir = Path(context.src_url)
         infos = context.infos
         if infos:
             name = infos.get("name")
             version = infos.get("version")
 
-        with TempArchive(str(work_dir)) as archive:
-            print(f"🔄 Archive: {archive}")
-            infos = context.infos
-            name = infos.get("name")
-            version = infos.get("version")
-            with open(archive, "rb") as tar:
-                hub_client = AEnvHubClient.load_client()
-                oss_url = hub_client.apply_sign_url(name, version)
-                headers = {"x-oss-object-acl": "public-read-write"}
-                response = requests.put(oss_url, data=tar, headers=headers)
-                response.raise_for_status()
+        hub_client = AEnvHubClient.load_client()
+        headers = {"x-oss-object-acl": "public-read-write"}
 
-        dest = f"{prefix}/{name}-{version}.tar"
+        files = [
+            p for p in work_dir.rglob("*")
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(work_dir).parts)
+        ]
+        print(f"Uploading {len(files)} files to remote...")
+
+        oss_base: list[str] = []
+
+        def _upload_one(file_path: Path) -> str:
+            rel = file_path.relative_to(work_dir)
+            oss_url = hub_client.apply_sign_url(name, version, file=str(rel))
+            if not oss_base:
+                parsed = urlparse(oss_url)
+                # strip the file part to get the folder prefix
+                folder = parsed.path.rsplit("/", 1)[0]
+                oss_base.append(f"{parsed.scheme}://{parsed.netloc}{folder}")
+            with open(file_path, "rb") as f:
+                response = requests.put(oss_url, data=f, headers=headers)
+                response.raise_for_status()
+            return str(rel)
+
+        done = 0
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {executor.submit(_upload_one, fp): fp for fp in files}
+            for future in as_completed(futures):
+                rel = future.result()
+                done += 1
+                print(f"[{done}/{len(files)}] {rel}")
+
+        dest = oss_base[0] if oss_base else f"{prefix}/{name}-{version}"
+        print(f"Uploaded to: {dest}/")
         return StorageStatus(state=True, dest_url=dest)
 
 

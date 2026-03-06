@@ -37,7 +37,9 @@ from cli.extends.storage.storage_manager import StorageContext, load_storage
 )
 @click.option("--force", is_flag=True, help="Force overwrite existing environment")
 @click.option("--version", "-v", help="Pointed aenv version")
-def push(work_dir, dry_run, force, version):
+@click.option("--tag", "-t", help="Git tag for GitLab release")
+@click.option("--use-gitlab", is_flag=True, help="Push code to GitLab repository")
+def push(work_dir, dry_run, force, version, tag, use_gitlab):
     """Push current aenv project to remote backend aenv hub
 
     Example:
@@ -71,7 +73,7 @@ def push(work_dir, dry_run, force, version):
             raise click.Abort()
 
     storage = load_storage()
-    infos = {"name": env_name, "version": version}
+    infos = {"name": env_name, "version": version, "tag": tag, "use_gitlab": use_gitlab}
     directory = work_dir if work_dir else os.getcwd()
     ctx = StorageContext(src_url=directory, infos=infos)
     # store_response = None
@@ -82,6 +84,11 @@ def push(work_dir, dry_run, force, version):
         click.echo("❌Upload failed......")
         raise click.Abort()
     meta_data["codeUrl"] = store_response.dest_url
+    
+    # Add GitLab metadata if requested
+    if use_gitlab and tag:
+        meta_data["codeType"] = "git"
+        meta_data["gitRef"] = tag
 
     try:
         if exist:
