@@ -29,7 +29,8 @@ import (
 	"envhub/models"
 )
 
-// parseS3Path parses "s3://bucket/prefix" or "oss://bucket/prefix".
+// parseS3Path parses "s3://bucket/prefix", "oss://bucket/prefix",
+// or an HTTP/HTTPS URL like "https://host/bucket/prefix".
 func parseS3Path(s3Path string) (bucket, prefix string, err error) {
 	for _, scheme := range []string{"s3://", "oss://"} {
 		if strings.HasPrefix(s3Path, scheme) {
@@ -45,7 +46,26 @@ func parseS3Path(s3Path string) (bucket, prefix string, err error) {
 			return bucket, prefix, nil
 		}
 	}
-	return "", "", fmt.Errorf("s3_path must start with s3:// or oss://")
+	// HTTP/HTTPS URL: path is /bucket/prefix...
+	if strings.HasPrefix(s3Path, "http://") || strings.HasPrefix(s3Path, "https://") {
+		// strip scheme and host, keep path
+		withoutScheme := s3Path[strings.Index(s3Path, "://")+3:]
+		slashIdx := strings.Index(withoutScheme, "/")
+		if slashIdx < 0 {
+			return "", "", fmt.Errorf("no path found in HTTP URL: %s", s3Path)
+		}
+		pathPart := strings.TrimLeft(withoutScheme[slashIdx:], "/")
+		parts := strings.SplitN(pathPart, "/", 2)
+		bucket = parts[0]
+		if bucket == "" {
+			return "", "", fmt.Errorf("bucket name is empty in HTTP URL: %s", s3Path)
+		}
+		if len(parts) > 1 {
+			prefix = strings.TrimRight(parts[1], "/")
+		}
+		return bucket, prefix, nil
+	}
+	return "", "", fmt.Errorf("s3_path must start with s3://, oss://, http://, or https://")
 }
 
 // ---------------------------------------------------------------------------
