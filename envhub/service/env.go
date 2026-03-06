@@ -80,11 +80,18 @@ const presignExpiry = 15 * time.Minute
 
 // PresignEnv generates a presigned URL for environment storage.
 // style: "read" for download, anything else for upload.
-func (s *OssStorage) PresignEnv(env string, style string) (string, error) {
+// file: optional sub-path within the environment directory; if empty, defaults to env+".tar".
+func (s *OssStorage) PresignEnv(env string, style string, file ...string) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("OSS storage is not configured")
 	}
-	objectName := s.config.KeyPrefix + "/" + env + ".tar"
+
+	var objectName string
+	if len(file) > 0 && file[0] != "" {
+		objectName = s.config.KeyPrefix + "/" + env + "/" + file[0]
+	} else {
+		objectName = s.config.KeyPrefix + "/" + env + ".tar"
+	}
 
 	if style == "read" {
 		req, _ := s.client.GetObjectRequest(&s3.GetObjectInput{

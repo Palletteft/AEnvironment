@@ -35,7 +35,7 @@ import (
 
 // OssService defines the interface for S3/OSS operations
 type OssService interface {
-	PresignEnv(env string, style string) (string, error)
+	PresignEnv(env string, style string, file ...string) (string, error)
 	ListTree(ctx context.Context, s3Path, path string, maxDepth int) ([]*models.PipelineTreeNode, error)
 	GetFileContent(ctx context.Context, s3Path, filePath string) (string, error)
 }

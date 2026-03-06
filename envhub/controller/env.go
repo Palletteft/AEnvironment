@@ -607,9 +607,10 @@ func (ctrl *EnvController) PresignEnv(c *gin.Context) {
 	name := c.Param("name")
 	version := c.Param("version")
 	style := c.Query("style")
+	file := c.Query("file")
 
 	key := fmt.Sprintf("%s-%s", name, version)
-	url, err := ctrl.ossStorage.PresignEnv(key, style)
+	url, err := ctrl.ossStorage.PresignEnv(key, style, file)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
