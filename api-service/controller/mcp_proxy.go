@@ -79,6 +79,17 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 		return
 	}
 
+	// For sandbox instances, override proxyURL with the correct MCP URL from the registry.
+	// The SDK-constructed proxy URL (from instance IP) may be wrong (e.g. localhost)
+	// because SandboxDomain != accessible MCP URL.
+	if g.sandboxRegistry != nil {
+		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
+			proxyURL = registeredURL
+			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
+		}
+	}
+
 	if proxyURL != "" {
 		// For non-SSE POST requests, try to intercept sandbox-related MCP requests
 		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {

@@ -100,10 +100,10 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	}
 	s.mu.Unlock()
 
-	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities)
-
 	mcpURL := sb.GetMcpURL()
+	capabilities := GetCapabilitiesForTemplate(template)
+	s.Registry.Register(sandboxID, sb, capabilities, mcpURL)
+
 	mcpToken := ""
 	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil {
 		mcpToken = token

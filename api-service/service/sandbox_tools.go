@@ -135,10 +135,11 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 	return tools
 }
 
-// sandboxEntry holds a dispatcher and the pre-generated builtin tool definitions for an instance.
+// sandboxEntry holds a dispatcher, builtin tool definitions, and the accessible MCP URL for an instance.
 type sandboxEntry struct {
 	dispatcher   *SandboxToolDispatcher
 	builtinTools []mcp.Tool
+	mcpURL       string
 }
 
 // SandboxRegistry manages sandbox instances for tool dispatching.
@@ -153,12 +154,13 @@ func NewSandboxRegistry() *SandboxRegistry {
 	}
 }
 
-func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string) {
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.instances[sandboxID] = &sandboxEntry{
 		dispatcher:   NewSandboxToolDispatcher(sb),
 		builtinTools: GenerateBuiltinTools(capabilities),
+		mcpURL:       mcpURL,
 	}
 }
 
@@ -185,6 +187,16 @@ func (r *SandboxRegistry) GetBuiltinTools(sandboxID string) []mcp.Tool {
 		return entry.builtinTools
 	}
 	return nil
+}
+
+// GetMcpURL returns the accessible MCP URL for a sandbox instance.
+func (r *SandboxRegistry) GetMcpURL(sandboxID string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if entry, ok := r.instances[sandboxID]; ok {
+		return entry.mcpURL
+	}
+	return ""
 }
 
 // SandboxToolDispatcher routes call_tool requests to the sandbox SDK.
