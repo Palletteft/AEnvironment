@@ -181,8 +181,11 @@ func (g *MCPGateway) respondJSONRPC(c *gin.Context, id json.RawMessage, result i
 
 func (g *MCPGateway) healthCheck(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"status":  "healthy",
-		"message": "MCP Gateway is running",
+		"success": true,
+		"data": gin.H{
+			"status":  "healthy",
+			"message": "MCP Gateway is running",
+		},
 	})
 }
 
