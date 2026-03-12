@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	envhub v0.0.0
-	git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.0.0
+	git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.2.0
 	github.com/didip/tollbooth/v7 v7.0.2
 	github.com/docker/docker v24.0.7+incompatible
 	github.com/docker/go-connections v0.6.0
@@ -22,7 +22,6 @@ require (
 
 replace (
 	envhub => ../envhub
-	git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go => ../../agent-sandbox-go
 	github.com/docker/distribution => github.com/distribution/distribution/v3 v3.0.0-20230214150026-36d8c594d7aa
 )
 
