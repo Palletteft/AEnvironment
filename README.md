@@ -124,8 +124,64 @@ AEnvironment comes with several built-in environments ready to use:
 | **TAU2** | This environment supports RL experiments with TAU2 benchmark | [tau2](./aenv/builtin-envs/tau2/) / [tau2_rl](./aenv/examples/tau2_rl/) |
 | **Mini Terminal** | Lightweight terminal environment with bash command execution support | [mini-terminal](./aenv/builtin-envs/mini-terminal/) |
 | **TerminalBench** | Supports running Terminal Bench evaluation | [terminalbench](./aenv/builtin-envs/terminalbench/) |
+| **Knowledge Base** | Local knowledge base search — exposes `docs/knowledge-base/` as MCP tools | [knowledge-base](./aenv/builtin-envs/knowledge-base/) |
 
 📖 See [Built-in Environments](./aenv/builtin-envs/) for more details.
+
+## 📚 Local Knowledge Base
+
+Inspired by [OpenAI's Harness Engineering](https://openai.com/index/harness-engineering/) approach, AEnvironment treats the repository as the **system of record** for agents. Agents cannot access Slack, email, or people's heads — everything they need must live in the repository.
+
+### Structure
+
+```
+AGENTS.md                           # Entry point: ~100-line table of contents for agents
+docs/knowledge-base/
+├── design-docs/                    # Why things are built the way they are
+│   ├── index.md                    # Design doc catalogue with verification status
+│   ├── core-beliefs.md             # Foundational principles (read before changing arch)
+│   ├── environment-abstraction.md  # "Everything as Environment" rationale
+│   └── mcp-protocol-choice.md      # Why MCP is the universal interface
+├── exec-plans/
+│   ├── active/                     # In-flight plans — check before starting new work
+│   ├── completed/                  # Historical decisions and outcomes
+│   └── tech-debt-tracker.md        # Known issues and deferred work
+└── references/                     # Condensed external dependency docs (llms.txt format)
+    ├── mcp-spec-llms.txt
+    ├── fastmcp-llms.txt
+    └── openai-agents-sdk-llms.txt
+```
+
+### Key Principles
+
+- **`AGENTS.md` is the map, not the manual** — keep it short (~100 lines) with pointers to deeper sources.
+- **Progressive disclosure** — agents start at `AGENTS.md`, follow pointers to design docs, then to code.
+- **Execution plans as first-class artifacts** — all significant work is captured in `exec-plans/` and checked in.
+- **References in llms.txt format** — external dependency docs are distilled into agent-readable format.
+
+### Knowledge Base as an Environment
+
+The `knowledge-base` builtin environment exposes the knowledge base as MCP tools, allowing agents to search and retrieve docs programmatically:
+
+```python
+async with Environment("knowledge-base@1.0.0") as env:
+    # Search for relevant docs
+    result = await env.call_tool("search_knowledge_base", {"query": "reward function"})
+
+    # List available design docs
+    docs = await env.call_tool("list_knowledge_base_docs", {"subdirectory": "design-docs"})
+
+    # Read a specific document
+    content = await env.call_tool("read_knowledge_base_doc", {
+        "relative_path": "design-docs/core-beliefs.md"
+    })
+```
+
+Available tools:
+- `list_knowledge_base_docs` — list files and directories in the knowledge base
+- `read_knowledge_base_doc` — read a specific document by path
+- `search_knowledge_base` — keyword search across all docs
+- `get_knowledge_base_summary` — high-level overview of the knowledge base structure
 
 ## Quick Start
 

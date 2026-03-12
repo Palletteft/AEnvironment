@@ -1,0 +1,85 @@
+# MCP Specification Reference
+
+Source: https://spec.modelcontextprotocol.io/specification/
+Snapshot: 2026-03-12
+
+## Core Concepts
+
+### Tools
+Tools are functions exposed by MCP servers that clients (agents) can call.
+
+Tool definition:
+```json
+{
+  "name": "tool_name",
+  "description": "What the tool does",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "arg": { "type": "string", "description": "The argument" }
+    },
+    "required": ["arg"]
+  }
+}
+```
+
+### Transport
+- **stdio**: Server reads from stdin, writes to stdout. Used for local/subprocess mode.
+- **SSE (Server-Sent Events)**: HTTP-based transport for remote servers.
+
+### Protocol Messages
+- `initialize` — handshake, negotiate capabilities
+- `tools/list` — list available tools
+- `tools/call` — call a tool with arguments
+- `resources/list` — list available resources (optional)
+- `resources/read` — read a resource by URI (optional)
+
+### Tool Call Request
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "tool_name",
+    "arguments": { "arg": "value" }
+  }
+}
+```
+
+### Tool Call Response
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      { "type": "text", "text": "result string" }
+    ],
+    "isError": false
+  }
+}
+```
+
+## FastMCP Usage (aenv pattern)
+
+```python
+from aenv import register_tool
+
+@register_tool
+def my_tool(arg: str) -> dict:
+    """
+    Tool description shown to agents.
+
+    Args:
+        arg: Input argument description.
+
+    Returns:
+        Result description.
+    """
+    return {"result": arg}
+```
+
+FastMCP automatically converts the decorated function into an MCP tool definition.
+Schema is derived from Python type annotations.
+Description is derived from the docstring.

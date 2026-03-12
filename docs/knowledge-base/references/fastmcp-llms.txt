@@ -1,0 +1,44 @@
+# FastMCP Reference
+
+Source: https://github.com/jlowin/fastmcp
+Snapshot: 2026-03-12
+Version pinned: see aenv/pyproject.toml
+
+## Overview
+
+FastMCP is a Python library that makes it easy to build MCP servers.
+AEnvironment uses FastMCP as the MCP server runtime inside environment sandboxes.
+
+## Key APIs Used in AEnvironment
+
+### Server startup (aenv/src/aenv/server/mcp_server.py)
+```python
+from fastmcp import FastMCP
+
+mcp = FastMCP("env-name")
+
+@mcp.tool()
+def my_tool(arg: str) -> str:
+    """Tool description."""
+    return arg
+
+mcp.run()
+```
+
+### Tool decorator
+FastMCP infers:
+- Tool name from function name
+- Input schema from type annotations
+- Description from docstring
+
+### Transport modes
+- `mcp.run()` — stdio (default, used in subprocesses)
+- `mcp.run(transport="sse", host="0.0.0.0", port=8080)` — SSE over HTTP
+
+## AEnvironment Integration
+
+`aenv/src/aenv/core/mcp_tool.py` wraps FastMCP's `@mcp.tool()` as `@register_tool` with additional:
+- Auto-registration in a global tool registry
+- Support for `@register_reward` and `@register_function` alongside MCP tools
+
+The server is started in `aenv/src/aenv/main.py` via `aenv/src/aenv/server/mcp_server.py`.
