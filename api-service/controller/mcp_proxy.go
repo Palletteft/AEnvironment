@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -180,11 +181,70 @@ func (g *MCPGateway) respondJSONRPC(c *gin.Context, id json.RawMessage, result i
 }
 
 func (g *MCPGateway) healthCheck(c *gin.Context) {
+	proxyURL := c.GetHeader(constants.HeaderMCPServerURL)
+	if proxyURL == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data": gin.H{
+				"status":  "healthy",
+				"message": "MCP Gateway is running",
+			},
+		})
+		return
+	}
+
+	// Proxy health check to the target instance to verify it's actually reachable
+	parsed, err := url.Parse(proxyURL)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "invalid proxy URL: " + err.Error(),
+		})
+		return
+	}
+
+	targetHealthURL := *parsed
+	targetHealthURL.Path = "/health"
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(targetHealthURL.String())
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "instance not reachable: " + err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "instance health check returned " + resp.Status,
+		})
+		return
+	}
+
+	var result map[string]interface{}
+	if json.Unmarshal(body, &result) == nil {
+		if _, ok := result["success"]; ok {
+			c.JSON(http.StatusOK, result)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data":    result,
+		})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
 			"status":  "healthy",
-			"message": "MCP Gateway is running",
+			"message": string(body),
 		},
 	})
 }
