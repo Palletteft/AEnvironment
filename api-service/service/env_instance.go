@@ -16,6 +16,8 @@ const AEnvOpenAPIPrefix = "aenvironment/"
 const AEnvOpenAPIInstance = AEnvOpenAPIPrefix + "instance"
 
 // EnvInstanceService defines sandbox crud interfaces
+// mock mcp server
+// 标记哪些是基础镜像的方法，哪些是用户自定义的
 type EnvInstanceService interface {
 	GetEnvInstance(id string) (*models.EnvInstance, error)
 	CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error)

@@ -1,0 +1,313 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"api-service/models"
+
+	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+	backend "envhub/models"
+	log "github.com/sirupsen/logrus"
+)
+
+// SandboxEnvInstanceService implements EnvInstanceService using the sandbox SDK.
+type SandboxEnvInstanceService struct {
+	connectionConfig sandbox.ConnectionConfig
+	Registry         *SandboxRegistry
+
+	mu        sync.RWMutex
+	sandboxes map[string]sandbox.Sandbox
+	metadata  map[string]*sandboxMeta // sandboxID -> metadata for listing
+}
+
+type sandboxMeta struct {
+	envName    string
+	envVersion string
+	owner      string
+	createdAt  time.Time
+}
+
+func NewSandboxEnvInstanceService(apiKey, apiURL string) *SandboxEnvInstanceService {
+	config := sandbox.ConnectionConfig{
+		APIKey: apiKey,
+	}
+	if apiURL != "" {
+		config.APIURL = apiURL
+	}
+
+	return &SandboxEnvInstanceService{
+		connectionConfig: config,
+		Registry:         NewSandboxRegistry(),
+		sandboxes:        make(map[string]sandbox.Sandbox),
+		metadata:         make(map[string]*sandboxMeta),
+	}
+}
+
+func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	template := s.resolveTemplate(req)
+	timeout := s.resolveTimeout(req)
+	envVars := s.resolveEnvVars(req)
+
+	meta := map[string]string{
+		"env_name":    req.Name,
+		"env_version": req.Version,
+	}
+	owner := ""
+	if req.Owner != "" {
+		meta["owner"] = req.Owner
+		owner = req.Owner
+	}
+	if o, ok := req.DeployConfig["owner"].(string); ok && o != "" {
+		meta["owner"] = o
+		owner = o
+	}
+
+	opts := sandbox.CreateOptions{
+		Template:         template,
+		Timeout:          timeout,
+		Metadata:         meta,
+		EnvVars:          envVars,
+		ConnectionConfig: s.connectionConfig,
+	}
+
+	mcpServers := s.resolveMcpConfig(req)
+	if len(mcpServers) > 0 {
+		opts.Mcp = mcpServers
+	}
+
+	sb, err := sandbox.NewSandbox(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create sandbox: %w", err)
+	}
+
+	// NewSandbox returns *sandbox (concrete type) so GetSandboxID is available
+	sandboxID := sb.GetSandboxID()
+
+	s.mu.Lock()
+	s.sandboxes[sandboxID] = sb
+	s.metadata[sandboxID] = &sandboxMeta{
+		envName:    req.Name,
+		envVersion: req.Version,
+		owner:      owner,
+		createdAt:  time.Now(),
+	}
+	s.mu.Unlock()
+
+	s.Registry.Register(sandboxID, sb)
+
+	mcpURL := sb.GetMcpURL()
+	mcpToken := ""
+	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil {
+		mcpToken = token
+	}
+
+	instance := models.NewEnvInstanceWithStatus(
+		sandboxID,
+		req,
+		models.EnvInstanceStatusRunning,
+		mcpURL,
+		"",
+	)
+	instance.McpURL = mcpURL
+	instance.McpToken = mcpToken
+
+	if req.DeployConfig != nil {
+		if ownerStr, ok := req.DeployConfig["owner"].(string); ok && ownerStr != "" {
+			instance.Owner = ownerStr
+		}
+		if ttl, ok := req.DeployConfig["ttl"].(string); ok {
+			instance.TTL = ttl
+		}
+	}
+
+	log.Infof("sandbox created: id=%s template=%s mcpURL=%s", sandboxID, template, mcpURL)
+	return instance, nil
+}
+
+func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstance, error) {
+	info, err := sandbox.GetSandboxInfo(id, s.connectionConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sandbox info: %w", err)
+	}
+
+	status := models.EnvInstanceStatusRunning
+	if info.State == sandbox.SandboxStatePaused {
+		status = models.EnvInstanceStatusTerminated
+	}
+
+	instance := &models.EnvInstance{
+		ID:        info.SandboxID,
+		Status:    status.String(),
+		IP:        info.SandboxDomain,
+		CreatedAt: info.StartedAt.Format("2006-01-02 15:04:05"),
+		UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	s.mu.RLock()
+	if m, ok := s.metadata[id]; ok {
+		instance.Env = &backend.Env{Name: m.envName, Version: m.envVersion}
+		instance.Owner = m.owner
+	}
+	s.mu.RUnlock()
+
+	return instance, nil
+}
+
+func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
+	s.mu.Lock()
+	if sb, ok := s.sandboxes[id]; ok {
+		sb.Close()
+		delete(s.sandboxes, id)
+	}
+	delete(s.metadata, id)
+	s.mu.Unlock()
+
+	s.Registry.Unregister(id)
+
+	_, err := sandbox.KillSandbox(id, s.connectionConfig)
+	if err != nil {
+		return fmt.Errorf("failed to kill sandbox: %w", err)
+	}
+
+	log.Infof("sandbox deleted: id=%s", id)
+	return nil
+}
+
+func (s *SandboxEnvInstanceService) ListEnvInstances(envName string) ([]*models.EnvInstance, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	instances := make([]*models.EnvInstance, 0)
+	for id, m := range s.metadata {
+		if envName != "" && m.envName != envName {
+			continue
+		}
+		instance := &models.EnvInstance{
+			ID: id,
+			Env: &backend.Env{
+				Name:    m.envName,
+				Version: m.envVersion,
+			},
+			Status:    models.EnvInstanceStatusRunning.String(),
+			CreatedAt: m.createdAt.Format("2006-01-02 15:04:05"),
+			UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
+			Owner:     m.owner,
+		}
+		instances = append(instances, instance)
+	}
+
+	return instances, nil
+}
+
+func (s *SandboxEnvInstanceService) Warmup(_ *backend.Env) error {
+	return nil
+}
+
+func (s *SandboxEnvInstanceService) Cleanup() error {
+	s.mu.RLock()
+	ids := make([]string, 0, len(s.sandboxes))
+	for id := range s.sandboxes {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+
+	var errs []error
+	for _, id := range ids {
+		if err := s.DeleteEnvInstance(id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("cleanup completed with %d errors", len(errs))
+	}
+	return nil
+}
+
+func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
+	if dc := env.DeployConfig; dc != nil {
+		if t, ok := dc["sandbox_template"].(string); ok && t != "" {
+			return t
+		}
+	}
+	if bc := env.BuildConfig; bc != nil {
+		if t, ok := bc["sandbox_template"].(string); ok && t != "" {
+			return t
+		}
+	}
+	return "base"
+}
+
+func (s *SandboxEnvInstanceService) resolveTimeout(env *backend.Env) int {
+	if dc := env.DeployConfig; dc != nil {
+		if ttl, ok := dc["ttl"].(string); ok && ttl != "" {
+			if d, err := time.ParseDuration(ttl); err == nil {
+				return int(d.Seconds())
+			}
+		}
+	}
+	return 300
+}
+
+func (s *SandboxEnvInstanceService) resolveEnvVars(env *backend.Env) map[string]string {
+	if dc := env.DeployConfig; dc != nil {
+		if raw, ok := dc["environment_variables"]; ok {
+			switch v := raw.(type) {
+			case map[string]string:
+				return v
+			case map[string]interface{}:
+				result := make(map[string]string, len(v))
+				for k, val := range v {
+					if str, ok := val.(string); ok {
+						result[k] = str
+					}
+				}
+				return result
+			}
+		}
+	}
+	return nil
+}
+
+func (s *SandboxEnvInstanceService) resolveMcpConfig(env *backend.Env) []sandbox.McpServerConfig {
+	if dc := env.DeployConfig; dc != nil {
+		if raw, ok := dc["mcp_servers"]; ok {
+			if servers, ok := raw.([]interface{}); ok {
+				var configs []sandbox.McpServerConfig
+				for _, srv := range servers {
+					if m, ok := srv.(map[string]interface{}); ok {
+						config := sandbox.McpServerConfig{}
+						if name, ok := m["name"].(string); ok {
+							config.Name = name
+						}
+						if desc, ok := m["description"].(string); ok {
+							config.Description = desc
+						}
+						if t, ok := m["type"].(string); ok {
+							config.Type = sandbox.MCPServerType(t)
+						}
+						if config.Type == sandbox.McpServerTypeStdio {
+							if stdio, ok := m["stdio"].(map[string]interface{}); ok {
+								sc := &sandbox.McpServerStdioConfig{}
+								if cmd, ok := stdio["command"].(string); ok {
+									sc.Command = cmd
+								}
+								config.Stdio = sc
+							}
+						}
+						if config.Name != "" {
+							configs = append(configs, config)
+						}
+					}
+				}
+				return configs
+			}
+		}
+	}
+	return nil
+}

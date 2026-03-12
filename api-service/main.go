@@ -43,6 +43,9 @@ var (
 	tokenCacheMaxEntries int
 	tokenCacheTTLMinutes int
 	cleanupInterval      string
+	// Sandbox configuration
+	sandboxAPIKey string
+	sandboxAPIURL string
 )
 
 func init() {
@@ -58,6 +61,9 @@ func init() {
 	pflag.StringVar(&redisAddr, "redis-addr", "", "Redis address (host:port)")
 	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
 	pflag.StringVar(&cleanupInterval, "cleanup-interval", "5m", "Cleanup service interval (e.g., 5m, 1h)")
+
+	pflag.StringVar(&sandboxAPIKey, "sandbox-api-key", "", "Sandbox API key (required when schedule-type=sandbox)")
+	pflag.StringVar(&sandboxAPIURL, "sandbox-api-url", "", "Sandbox API URL (optional, uses SDK default if empty)")
 }
 
 func healthChecker(c *gin.Context) {
@@ -99,6 +105,7 @@ func main() {
 
 	var scheduleClient service.EnvInstanceService
 	var envServiceController *controller.EnvServiceController
+	var sandboxRegistry *service.SandboxRegistry
 	switch scheduleType {
 	case "k8s":
 		scheduleClient = service.NewScheduleClient(scheduleAddr)
@@ -109,6 +116,13 @@ func main() {
 		scheduleClient = service.NewFaaSClient(scheduleAddr)
 	case "local":
 		scheduleClient = service.NewDockerEnvInstanceService()
+	case "sandbox":
+		if sandboxAPIKey == "" {
+			log.Fatalf("sandbox-api-key is required when schedule-type=sandbox")
+		}
+		sandboxSvc := service.NewSandboxEnvInstanceService(sandboxAPIKey, sandboxAPIURL)
+		scheduleClient = sandboxSvc
+		sandboxRegistry = sandboxSvc.Registry
 	default:
 		log.Fatalf("unsupported schedule type: %v", scheduleType)
 	}
@@ -147,7 +161,7 @@ func main() {
 	mcpRouter.Use(gin.Recovery())
 	mcpRouter.Use(middleware.LoggingMiddleware(mcpLogger))
 	mcpGroup := mcpRouter.Group("/")
-	controller.NewMCPGateway(mcpGroup)
+	controller.NewMCPGateway(mcpGroup, sandboxRegistry)
 
 	// Start two services
 	go func() {

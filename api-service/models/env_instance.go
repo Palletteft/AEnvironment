@@ -52,15 +52,17 @@ func (s EnvInstanceStatus) String() string {
 
 // EnvInstance environment instance object
 type EnvInstance struct {
-	ID        string       `json:"id"`         // Instance id, corresponds to podname
-	Env       *backend.Env `json:"env"`        // Env object
-	Status    string       `json:"status"`     // Instance status
-	CreatedAt string       `json:"created_at"` // Creation time
-	UpdatedAt string       `json:"updated_at"` // Update time
-	IP        string       `json:"ip"`         // Instance IP
-	Port      string       `json:"port"`       // Mapped host port for local docker
-	TTL       string       `json:"ttl"`        // time to live
-	Owner     string       `json:"owner"`      // Instance owner (user who created it)
+	ID        string       `json:"id"`                    // Instance id, corresponds to podname or sandbox ID
+	Env       *backend.Env `json:"env"`                   // Env object
+	Status    string       `json:"status"`                // Instance status
+	CreatedAt string       `json:"created_at"`            // Creation time
+	UpdatedAt string       `json:"updated_at"`            // Update time
+	IP        string       `json:"ip"`                    // Instance IP or sandbox domain
+	Port      string       `json:"port"`                  // Mapped host port for local docker
+	TTL       string       `json:"ttl"`                   // time to live
+	Owner     string       `json:"owner"`                 // Instance owner (user who created it)
+	McpURL    string       `json:"mcp_url,omitempty"`     // MCP server URL (sandbox mode)
+	McpToken  string       `json:"mcp_token,omitempty"`   // MCP authentication token (sandbox mode)
 }
 
 // NewEnvInstance creates a new environment instance object

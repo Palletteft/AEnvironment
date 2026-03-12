@@ -1,0 +1,392 @@
+{
+	"info": {
+		"_postman_id": "sandbox-hello-python-e2e",
+		"name": "Sandbox Hello Python E2E",
+		"description": "E2E 测试：使用 sandbox 基础镜像创建环境，运行 Python hello world\n\n前置条件：\n1. api-service 以 sandbox 模式启动\n2. envhub 中已注册 hello-python@1.0.0 环境（BuildConfig.sandbox_template=base）\n\n使用 Collection Runner 按顺序执行",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://127.0.0.1:8080"
+		},
+		{
+			"key": "mcpBaseUrl",
+			"value": "http://127.0.0.1:8081"
+		},
+		{
+			"key": "authToken",
+			"value": ""
+		},
+		{
+			"key": "envName",
+			"value": "hello-python@1.0.0"
+		},
+		{
+			"key": "instanceId",
+			"value": ""
+		},
+		{
+			"key": "mcpProxyUrl",
+			"value": ""
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "{{authToken}}",
+				"type": "string"
+			}
+		]
+	},
+	"item": [
+		{
+			"name": "Step 1: 创建 sandbox 实例",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('创建实例成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.success).to.be.true;",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var data = pm.response.json().data;",
+							"    if (data) {",
+							"        pm.collectionVariables.set('instanceId', data.id);",
+							"        console.log('instanceId: ' + data.id);",
+							"        if (data.mcp_url) {",
+							"            pm.collectionVariables.set('mcpProxyUrl', data.mcp_url);",
+							"            console.log('mcpProxyUrl: ' + data.mcp_url);",
+							"        }",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"envName\": \"{{envName}}\",\n  \"ttl\": \"10m\",\n  \"owner\": \"sandbox-e2e-test\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}/env-instance",
+					"host": ["{{baseUrl}}"],
+					"path": ["env-instance"]
+				},
+				"description": "创建一个 sandbox 实例，使用 base 基础镜像"
+			}
+		},
+		{
+			"name": "Step 2: 轮询等待实例就绪",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('查询成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var data = pm.response.json().data;",
+							"    if (data) {",
+							"        var status = data.status;",
+							"        console.log('实例状态: ' + status);",
+							"        if (data.mcp_url) {",
+							"            pm.collectionVariables.set('mcpProxyUrl', data.mcp_url);",
+							"        }",
+							"        pm.test('实例状态为 Running', function() {",
+							"            pm.expect(status).to.eql('Running');",
+							"        });",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+					"host": ["{{baseUrl}}"],
+					"path": ["env-instance", "{{instanceId}}"]
+				},
+				"description": "轮询直到 status=Running。如果不是 Running，等几秒后重试。"
+			}
+		},
+		{
+			"name": "Step 3: list_tools - 列出所有工具",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('请求成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var jsonData = pm.response.json();",
+							"    if (jsonData.result && jsonData.result.tools) {",
+							"        var tools = jsonData.result.tools;",
+							"        console.log('工具数量: ' + tools.length);",
+							"        tools.forEach(function(t) {",
+							"            var tag = (t.annotations && t.annotations.title === 'sandbox_builtin') ? ' [builtin]' : '';",
+							"            console.log('  - ' + t.name + tag);",
+							"        });",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"auth": { "type": "noauth" },
+				"method": "POST",
+				"header": [
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "AEnvCore-MCPProxy-URL", "value": "{{mcpProxyUrl}}" },
+					{ "key": "AEnvCore-EnvInstance-ID", "value": "{{instanceId}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\",\n  \"params\": {}\n}"
+				},
+				"url": {
+					"raw": "{{mcpBaseUrl}}/mcp",
+					"host": ["{{mcpBaseUrl}}"],
+					"path": ["mcp"]
+				},
+				"description": "列出所有可用工具，应包含 sandbox_ 前缀的内置工具"
+			}
+		},
+		{
+			"name": "Step 4: call_tool - sandbox_execute_command (Python hello world)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('请求成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var jsonData = pm.response.json();",
+							"    if (jsonData.result) {",
+							"        pm.test('工具调用未报错', function() {",
+							"            pm.expect(jsonData.result.isError).to.not.be.true;",
+							"        });",
+							"        var content = jsonData.result.content;",
+							"        if (content && content.length > 0) {",
+							"            var output = content[0].text;",
+							"            console.log('Python 输出: ' + output);",
+							"            pm.test('输出包含 Hello World', function() {",
+							"                pm.expect(output).to.include('Hello World');",
+							"            });",
+							"        }",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"auth": { "type": "noauth" },
+				"method": "POST",
+				"header": [
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "AEnvCore-MCPProxy-URL", "value": "{{mcpProxyUrl}}" },
+					{ "key": "AEnvCore-EnvInstance-ID", "value": "{{instanceId}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"sandbox_execute_command\",\n    \"arguments\": {\n      \"command\": \"python3 -c \\\"print('Hello World from Sandbox!')\\\"\"\n    }\n  }\n}"
+				},
+				"url": {
+					"raw": "{{mcpBaseUrl}}/mcp",
+					"host": ["{{mcpBaseUrl}}"],
+					"path": ["mcp"]
+				},
+				"description": "通过 sandbox_execute_command 内置工具在沙箱中执行 Python hello world"
+			}
+		},
+		{
+			"name": "Step 5: call_tool - sandbox_write_file (写入 hello.py)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('写入文件成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.result).to.exist;",
+							"    pm.expect(jsonData.result.isError).to.not.be.true;",
+							"});",
+							"console.log('Response: ' + pm.response.text());"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"auth": { "type": "noauth" },
+				"method": "POST",
+				"header": [
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "AEnvCore-MCPProxy-URL", "value": "{{mcpProxyUrl}}" },
+					{ "key": "AEnvCore-EnvInstance-ID", "value": "{{instanceId}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 3,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"sandbox_write_file\",\n    \"arguments\": {\n      \"path\": \"/tmp/hello.py\",\n      \"content\": \"print('Hello World from /tmp/hello.py!')\\nprint('Sandbox file operations work!')\"\n    }\n  }\n}"
+				},
+				"url": {
+					"raw": "{{mcpBaseUrl}}/mcp",
+					"host": ["{{mcpBaseUrl}}"],
+					"path": ["mcp"]
+				},
+				"description": "使用 sandbox_write_file 在沙箱内创建 /tmp/hello.py 文件"
+			}
+		},
+		{
+			"name": "Step 6: call_tool - sandbox_execute_command (执行 hello.py)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('执行文件成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.result).to.exist;",
+							"    pm.expect(jsonData.result.isError).to.not.be.true;",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var content = pm.response.json().result.content;",
+							"    if (content && content.length > 0) {",
+							"        console.log('hello.py 输出: ' + content[0].text);",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"auth": { "type": "noauth" },
+				"method": "POST",
+				"header": [
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "AEnvCore-MCPProxy-URL", "value": "{{mcpProxyUrl}}" },
+					{ "key": "AEnvCore-EnvInstance-ID", "value": "{{instanceId}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 4,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"sandbox_execute_command\",\n    \"arguments\": {\n      \"command\": \"python3 /tmp/hello.py\"\n    }\n  }\n}"
+				},
+				"url": {
+					"raw": "{{mcpBaseUrl}}/mcp",
+					"host": ["{{mcpBaseUrl}}"],
+					"path": ["mcp"]
+				},
+				"description": "执行之前写入的 /tmp/hello.py 文件"
+			}
+		},
+		{
+			"name": "Step 7: call_tool - sandbox_read_file (读取 hello.py)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('读取文件成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.result).to.exist;",
+							"    pm.expect(jsonData.result.isError).to.not.be.true;",
+							"});",
+							"",
+							"if (pm.response.code === 200) {",
+							"    var content = pm.response.json().result.content;",
+							"    if (content && content.length > 0) {",
+							"        console.log('文件内容: ' + content[0].text);",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"auth": { "type": "noauth" },
+				"method": "POST",
+				"header": [
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "AEnvCore-MCPProxy-URL", "value": "{{mcpProxyUrl}}" },
+					{ "key": "AEnvCore-EnvInstance-ID", "value": "{{instanceId}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 5,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"sandbox_read_file\",\n    \"arguments\": {\n      \"path\": \"/tmp/hello.py\"\n    }\n  }\n}"
+				},
+				"url": {
+					"raw": "{{mcpBaseUrl}}/mcp",
+					"host": ["{{mcpBaseUrl}}"],
+					"path": ["mcp"]
+				},
+				"description": "使用 sandbox_read_file 读回 /tmp/hello.py 的内容"
+			}
+		},
+		{
+			"name": "Step 8: 清理 - 删除实例",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('删除成功', function() {",
+							"    pm.response.to.have.status(200);",
+							"    var jsonData = pm.response.json();",
+							"    pm.expect(jsonData.success).to.be.true;",
+							"});",
+							"console.log('E2E 测试完成，实例已清理');"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "DELETE",
+				"header": [],
+				"url": {
+					"raw": "{{baseUrl}}/env-instance/{{instanceId}}",
+					"host": ["{{baseUrl}}"],
+					"path": ["env-instance", "{{instanceId}}"]
+				},
+				"description": "删除 sandbox 实例，清理资源"
+			}
+		}
+	]
+}

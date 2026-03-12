@@ -27,6 +27,7 @@ func NewToolsDiscoveryService(instanceService EnvInstanceService, backendClient 
 }
 
 // DiscoverAndUpdateTools runs in a goroutine: create instance -> list_tools -> update envhub -> delete instance.
+// It also merges sandbox builtin tools based on the environment's sandbox_capabilities.
 func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	envKey := fmt.Sprintf("%s-%s", env.Name, env.Version)
 	log.Infof("tools discovery [%s]: start", envKey)
@@ -51,27 +52,62 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 		}
 	}()
 
-	mcpURL := fmt.Sprintf("http://%s:%s/mcp", instance.IP, instance.Port)
+	// For sandbox mode, use McpURL if available; otherwise build from IP:Port
+	mcpURL := ""
+	if instance.McpURL != "" {
+		mcpURL = instance.McpURL
+	} else {
+		mcpURL = fmt.Sprintf("http://%s:%s/mcp", instance.IP, instance.Port)
+	}
 	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
 
-	tools, err := listMCPTools(ctx, mcpURL)
+	customTools, err := listMCPTools(ctx, mcpURL)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
-		return
+		customTools = nil
 	}
-	log.Infof("tools discovery [%s]: got %d tools", envKey, len(tools))
+	log.Infof("tools discovery [%s]: got %d custom tools", envKey, len(customTools))
 
-	log.Infof("tools discovery [%s]: updating envhub", envKey)
-	if err := s.backendClient.UpdateEnvTools(env.Name, env.Version, tools); err != nil {
+	// Merge sandbox builtin tools based on capabilities
+	allTools := customTools
+	capabilities := GetCapabilitiesFromDeployConfig(env.DeployConfig)
+	if capabilities == nil {
+		if template := getSandboxTemplate(env); template != "" {
+			capabilities = GetCapabilitiesForTemplate(template)
+		}
+	}
+	if len(capabilities) > 0 {
+		builtinTools := GenerateBuiltinTools(capabilities)
+		log.Infof("tools discovery [%s]: adding %d sandbox builtin tools for capabilities %v",
+			envKey, len(builtinTools), capabilities)
+		allTools = append(allTools, builtinTools...)
+	}
+
+	log.Infof("tools discovery [%s]: updating envhub with %d total tools", envKey, len(allTools))
+	if err := s.backendClient.UpdateEnvTools(env.Name, env.Version, allTools); err != nil {
 		log.Warnf("tools discovery [%s]: failed to update envhub: %v", envKey, err)
 		return
 	}
 
-	toolNames := make([]string, len(tools))
-	for i, t := range tools {
+	toolNames := make([]string, len(allTools))
+	for i, t := range allTools {
 		toolNames[i] = t.Name
 	}
 	log.Infof("tools discovery [%s]: done, tools=%v", envKey, toolNames)
+}
+
+func getSandboxTemplate(env *backend.Env) string {
+	if dc := env.DeployConfig; dc != nil {
+		if t, ok := dc["sandbox_template"].(string); ok {
+			return t
+		}
+	}
+	if bc := env.BuildConfig; bc != nil {
+		if t, ok := bc["sandbox_template"].(string); ok {
+			return t
+		}
+	}
+	return ""
 }
 
 // listMCPTools connects to the MCP server, initializes the session, and returns all tools.

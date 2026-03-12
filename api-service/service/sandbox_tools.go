@@ -1,0 +1,323 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+
+	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+const (
+	SandboxToolPrefix         = "sandbox_"
+	SandboxBuiltinAnnotation  = "sandbox_builtin"
+	CapabilityCommands        = "commands"
+	CapabilityFilesystem      = "filesystem"
+	CapabilityCodeInterpreter = "code_interpreter"
+)
+
+var TemplateCapabilities = map[string][]string{
+	"base":             {CapabilityCommands, CapabilityFilesystem},
+	"mcp-gateway":      {CapabilityCommands, CapabilityFilesystem},
+	"code-interpreter": {CapabilityCommands, CapabilityFilesystem, CapabilityCodeInterpreter},
+}
+
+func IsSandboxBuiltinTool(name string) bool {
+	return strings.HasPrefix(name, SandboxToolPrefix)
+}
+
+func GetCapabilitiesForTemplate(template string) []string {
+	if caps, ok := TemplateCapabilities[template]; ok {
+		return caps
+	}
+	return []string{CapabilityCommands, CapabilityFilesystem}
+}
+
+func GetCapabilitiesFromDeployConfig(deployConfig map[string]interface{}) []string {
+	if deployConfig == nil {
+		return nil
+	}
+	raw, ok := deployConfig["sandbox_capabilities"]
+	if !ok {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []interface{}:
+		caps := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				caps = append(caps, s)
+			}
+		}
+		return caps
+	}
+	return nil
+}
+
+func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
+	capSet := make(map[string]bool, len(capabilities))
+	for _, c := range capabilities {
+		capSet[c] = true
+	}
+
+	var tools []mcp.Tool
+
+	if capSet[CapabilityCommands] {
+		tools = append(tools,
+			mcp.NewTool("sandbox_execute_command",
+				mcp.WithDescription("Execute a shell command in the sandbox environment and return its output"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithString("command", mcp.Required(), mcp.Description("The shell command to execute")),
+				mcp.WithString("cwd", mcp.Description("Working directory for the command")),
+			),
+		)
+	}
+
+	if capSet[CapabilityFilesystem] {
+		tools = append(tools,
+			mcp.NewTool("sandbox_read_file",
+				mcp.WithDescription("Read the content of a file in the sandbox"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithReadOnlyHintAnnotation(true),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to read")),
+			),
+			mcp.NewTool("sandbox_write_file",
+				mcp.WithDescription("Write content to a file in the sandbox (creates or overwrites)"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to write")),
+				mcp.WithString("content", mcp.Required(), mcp.Description("Content to write to the file")),
+			),
+			mcp.NewTool("sandbox_list_dir",
+				mcp.WithDescription("List files and directories at the given path in the sandbox"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithReadOnlyHintAnnotation(true),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Directory path to list")),
+				mcp.WithNumber("depth", mcp.Description("Depth of listing (default 1)")),
+			),
+			mcp.NewTool("sandbox_mkdir",
+				mcp.WithDescription("Create a directory (and parent directories) in the sandbox"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Directory path to create")),
+			),
+			mcp.NewTool("sandbox_remove",
+				mcp.WithDescription("Remove a file or directory in the sandbox"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithDestructiveHintAnnotation(true),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Path of the file or directory to remove")),
+			),
+			mcp.NewTool("sandbox_file_exists",
+				mcp.WithDescription("Check if a file or directory exists in the sandbox"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithReadOnlyHintAnnotation(true),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Path to check for existence")),
+			),
+		)
+	}
+
+	if capSet[CapabilityCodeInterpreter] {
+		tools = append(tools,
+			mcp.NewTool("sandbox_run_code",
+				mcp.WithDescription("Execute code in a sandboxed code interpreter and return the result"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithString("code", mcp.Required(), mcp.Description("Code to execute")),
+				mcp.WithString("language", mcp.Required(),
+					mcp.Description("Programming language"),
+					mcp.Enum("python", "javascript", "typescript", "r")),
+			),
+		)
+	}
+
+	return tools
+}
+
+// SandboxRegistry manages sandbox instances for tool dispatching.
+type SandboxRegistry struct {
+	mu        sync.RWMutex
+	instances map[string]*SandboxToolDispatcher
+}
+
+func NewSandboxRegistry() *SandboxRegistry {
+	return &SandboxRegistry{
+		instances: make(map[string]*SandboxToolDispatcher),
+	}
+}
+
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.instances[sandboxID] = NewSandboxToolDispatcher(sb)
+}
+
+func (r *SandboxRegistry) Unregister(sandboxID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.instances, sandboxID)
+}
+
+func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.instances[sandboxID]
+}
+
+// SandboxToolDispatcher routes call_tool requests to the sandbox SDK.
+type SandboxToolDispatcher struct {
+	sb sandbox.Sandbox
+}
+
+func NewSandboxToolDispatcher(sb sandbox.Sandbox) *SandboxToolDispatcher {
+	return &SandboxToolDispatcher{sb: sb}
+}
+
+func (d *SandboxToolDispatcher) CallTool(ctx context.Context, name string, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	switch name {
+	case "sandbox_execute_command":
+		return d.executeCommand(ctx, args)
+	case "sandbox_read_file":
+		return d.readFile(ctx, args)
+	case "sandbox_write_file":
+		return d.writeFile(ctx, args)
+	case "sandbox_list_dir":
+		return d.listDir(ctx, args)
+	case "sandbox_mkdir":
+		return d.makeDir(ctx, args)
+	case "sandbox_remove":
+		return d.remove(ctx, args)
+	case "sandbox_file_exists":
+		return d.fileExists(ctx, args)
+	default:
+		return nil, fmt.Errorf("unknown sandbox tool: %s", name)
+	}
+}
+
+func (d *SandboxToolDispatcher) executeCommand(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	cmd, _ := args["command"].(string)
+	if cmd == "" {
+		return errorResult("command is required"), nil
+	}
+	cwd, _ := args["cwd"].(string)
+
+	result, err := d.sb.Commands().Run(ctx, cmd, sandbox.CommandRunOpts{Cwd: cwd})
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to execute command: %v", err)), nil
+	}
+
+	output := result.Stdout
+	if result.Stderr != "" {
+		output += "\n[stderr]\n" + result.Stderr
+	}
+	if result.ExitCode != 0 {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{mcp.NewTextContent(fmt.Sprintf("exit_code: %d\n%s", result.ExitCode, output))},
+			IsError: true,
+		}, nil
+	}
+	return textResult(output), nil
+}
+
+func (d *SandboxToolDispatcher) readFile(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	content, err := d.sb.Files().ReadText(ctx, path, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+	return textResult(content), nil
+}
+
+func (d *SandboxToolDispatcher) writeFile(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	content, _ := args["content"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	info, err := d.sb.Files().Write(ctx, path, []byte(content), "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	data, _ := json.Marshal(info)
+	return textResult(string(data)), nil
+}
+
+func (d *SandboxToolDispatcher) listDir(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+	depth := uint32(1)
+	if d, ok := args["depth"].(float64); ok && d > 0 {
+		depth = uint32(d)
+	}
+
+	entries, err := d.sb.Files().List(ctx, path, depth, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to list directory: %v", err)), nil
+	}
+	data, _ := json.Marshal(entries)
+	return textResult(string(data)), nil
+}
+
+func (d *SandboxToolDispatcher) makeDir(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	created, err := d.sb.Files().MakeDir(ctx, path, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to create directory: %v", err)), nil
+	}
+	if created {
+		return textResult("directory created: " + path), nil
+	}
+	return textResult("directory already exists: " + path), nil
+}
+
+func (d *SandboxToolDispatcher) remove(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	err := d.sb.Files().Remove(ctx, path, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to remove: %v", err)), nil
+	}
+	return textResult("removed: " + path), nil
+}
+
+func (d *SandboxToolDispatcher) fileExists(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	exists, err := d.sb.Files().Exists(ctx, path, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to check existence: %v", err)), nil
+	}
+	data, _ := json.Marshal(map[string]interface{}{"path": path, "exists": exists})
+	return textResult(string(data)), nil
+}
+
+func textResult(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{mcp.NewTextContent(text)},
+	}
+}
+
+func errorResult(msg string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{mcp.NewTextContent(msg)},
+		IsError: true,
+	}
+}

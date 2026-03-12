@@ -18,6 +18,9 @@ package controller
 
 import (
 	"api-service/constants"
+	"api-service/service"
+	"bytes"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -29,42 +32,39 @@ import (
 
 // MCP gateway constant definitions
 const (
-	// Request header constants
-
 	HeaderContentType  = "Content-Type"
 	HeaderCacheControl = "Cache-Control"
 	HeaderConnection   = "Connection"
 	HeaderAccept       = "Accept"
 
-	// Response content types
 	ContentTypeSSE  = "text/event-stream"
 	ContentTypeJSON = "application/json"
 
-	// Path constants
 	PathHealth = "/health"
 	PathSSE    = "/sse"
 
-	// HTTP methods
 	MethodGET  = "GET"
 	MethodPOST = "POST"
 )
 
 // MCPGateway MCP gateway struct
 type MCPGateway struct {
-	router *gin.RouterGroup
+	router          *gin.RouterGroup
+	sandboxRegistry *service.SandboxRegistry
 }
 
-// NewMCPGateway creates a new MCP gateway instance
-func NewMCPGateway(router *gin.RouterGroup) *MCPGateway {
+// NewMCPGateway creates a new MCP gateway instance.
+// sandboxRegistry may be nil if not running in sandbox mode.
+func NewMCPGateway(router *gin.RouterGroup, sandboxRegistry *service.SandboxRegistry) *MCPGateway {
 	gateway := &MCPGateway{
-		router: router,
+		router:          router,
+		sandboxRegistry: sandboxRegistry,
 	}
 
 	gateway.setupRoutes()
 	return gateway
 }
 
-// setupRoutes sets up routes
 func (g *MCPGateway) setupRoutes() {
 	g.router.Any("/*path", g.innerRouter)
 }
@@ -72,7 +72,20 @@ func (g *MCPGateway) setupRoutes() {
 func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
+
+	if path == PathHealth {
+		g.healthCheck(c)
+		return
+	}
+
 	if proxyURL != "" {
+		// For non-SSE POST requests, try to intercept sandbox builtin tool calls
+		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {
+			if handled := g.tryHandleSandboxToolCall(c); handled {
+				return
+			}
+		}
+
 		switch path {
 		case PathSSE:
 			g.handleMCPSSEWithHeader(c)
@@ -80,13 +93,92 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 		default:
 			g.handleMCPHTTPWithHeader(c)
 		}
-	} else if path == PathHealth {
-		g.healthCheck(c)
-		return
 	}
 }
 
-// healthCheck health check endpoint
+// tryHandleSandboxToolCall peeks at the JSON-RPC body to check if this is
+// a tools/call for a sandbox builtin tool. Returns true if handled.
+func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		return false
+	}
+	// Always restore the body for potential downstream proxy usage
+	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+
+	var rpcReq struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(body, &rpcReq) != nil {
+		return false
+	}
+
+	if rpcReq.Method != "tools/call" {
+		return false
+	}
+
+	var callParams struct {
+		Name      string                 `json:"name"`
+		Arguments map[string]interface{} `json:"arguments"`
+	}
+	if json.Unmarshal(rpcReq.Params, &callParams) != nil {
+		return false
+	}
+
+	if !service.IsSandboxBuiltinTool(callParams.Name) {
+		return false
+	}
+
+	// This is a sandbox builtin tool call — handle it directly
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	if instanceID == "" {
+		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "missing " + constants.HeaderEnvInstanceID + " header"},
+			},
+			"isError": true,
+		})
+		return true
+	}
+
+	dispatcher := g.sandboxRegistry.Get(instanceID)
+	if dispatcher == nil {
+		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "sandbox instance not found: " + instanceID},
+			},
+			"isError": true,
+		})
+		return true
+	}
+
+	result, err := dispatcher.CallTool(c.Request.Context(), callParams.Name, callParams.Arguments)
+	if err != nil {
+		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "sandbox tool error: " + err.Error()},
+			},
+			"isError": true,
+		})
+		return true
+	}
+
+	g.respondJSONRPC(c, rpcReq.ID, result)
+	return true
+}
+
+// respondJSONRPC writes a JSON-RPC 2.0 response.
+func (g *MCPGateway) respondJSONRPC(c *gin.Context, id json.RawMessage, result interface{}) {
+	c.JSON(http.StatusOK, map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
 func (g *MCPGateway) healthCheck(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "healthy",
@@ -94,7 +186,6 @@ func (g *MCPGateway) healthCheck(c *gin.Context) {
 	})
 }
 
-// getMCPSeverURL gets MCP server URL from request header
 func (g *MCPGateway) getMCPSeverURL(c *gin.Context) (string, error) {
 	mcpServerURL := c.GetHeader(constants.HeaderMCPServerURL)
 	if mcpServerURL == "" {
@@ -106,7 +197,6 @@ func (g *MCPGateway) getMCPSeverURL(c *gin.Context) (string, error) {
 	return mcpServerURL, nil
 }
 
-// validateAndParseURL validates and parses URL
 func (g *MCPGateway) validateAndParseURL(rawURL string) (*url.URL, error) {
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
@@ -119,7 +209,6 @@ func (g *MCPGateway) validateAndParseURL(rawURL string) (*url.URL, error) {
 	return parsedURL, nil
 }
 
-// buildTargetURL builds target URL
 func (g *MCPGateway) buildTargetURL(serverURL *url.URL, path string, rawQuery string) url.URL {
 	targetURL := *serverURL
 	targetURL.Path = path
@@ -130,7 +219,6 @@ func (g *MCPGateway) buildTargetURL(serverURL *url.URL, path string, rawQuery st
 	return targetURL
 }
 
-// copyHeadersExcept copies request headers, excluding specified headers
 func (g *MCPGateway) copyHeadersExcept(source http.Header, target http.Header, excludeHeaders ...string) {
 	excludeMap := make(map[string]bool)
 	for _, header := range excludeHeaders {
@@ -147,9 +235,7 @@ func (g *MCPGateway) copyHeadersExcept(source http.Header, target http.Header, e
 	}
 }
 
-// handleMCPSSEWithHeader handles MCP SSE connection (server address specified via HEADER)
 func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
-	// Get MCP server address from HEADER
 	mcpServerURL, err := g.getMCPSeverURL(c)
 	if err != nil {
 		if mcpErr, ok := err.(*MCPError); ok {
@@ -160,7 +246,6 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 		return
 	}
 
-	// Validate URL format
 	serverURL, err := g.validateAndParseURL(mcpServerURL)
 	if err != nil {
 		if mcpErr, ok := err.(*MCPError); ok {
@@ -171,7 +256,6 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 		return
 	}
 
-	// Set SSE response headers
 	c.Header(HeaderContentType, ContentTypeSSE)
 	c.Header(HeaderCacheControl, "no-cache")
 	c.Header(HeaderConnection, "keep-alive")
@@ -179,7 +263,6 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 
 	targetURL := g.buildTargetURL(serverURL, c.Request.URL.Path, c.Request.URL.RawQuery)
 
-	// Create request to MCP server
 	req, err := http.NewRequest(MethodGET, targetURL.String(), nil)
 	if err != nil {
 		log.Printf("Failed to create request: %v", err)
@@ -187,14 +270,11 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 		return
 	}
 
-	// Set SSE related request headers
 	req.Header.Set(HeaderAccept, ContentTypeSSE)
 	req.Header.Set(HeaderCacheControl, "no-cache")
 
-	// Copy other request headers (except headers used internally by gateway)
 	g.copyHeadersExcept(c.Request.Header, req.Header, constants.HeaderMCPServerURL)
 
-	// Send to MCP server
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -208,14 +288,12 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 		}
 	}()
 
-	// Check response status
 	if resp.StatusCode != http.StatusOK {
 		log.Printf("MCP server (%s) returned status: %d", mcpServerURL, resp.StatusCode)
 		c.JSON(resp.StatusCode, gin.H{"error": "MCP server error"})
 		return
 	}
 
-	// Copy response headers
 	for name, values := range resp.Header {
 		if name != HeaderContentType {
 			for _, value := range values {
@@ -224,10 +302,8 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 		}
 	}
 
-	// Set as streaming response
 	c.Header(HeaderContentType, ContentTypeSSE)
 
-	// Stream forward data
 	buf := make([]byte, 4096)
 	for {
 		n, err := resp.Body.Read(buf)
@@ -245,7 +321,6 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 				break
 			}
 
-			// Flush data to client
 			if flusher, ok := c.Writer.(http.Flusher); ok {
 				flusher.Flush()
 			}
@@ -253,9 +328,7 @@ func (g *MCPGateway) handleMCPSSEWithHeader(c *gin.Context) {
 	}
 }
 
-// handleMCPHTTPWithHeader handles MCP HTTP request (server address specified via HEADER)
 func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
-	// Get MCP server address from HEADER
 	mcpServerURL, err := g.getMCPSeverURL(c)
 	if err != nil {
 		if mcpErr, ok := err.(*MCPError); ok {
@@ -266,7 +339,6 @@ func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
 		return
 	}
 
-	// Validate URL format
 	serverURL, err := g.validateAndParseURL(mcpServerURL)
 	if err != nil {
 		if mcpErr, ok := err.(*MCPError); ok {
@@ -277,13 +349,10 @@ func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
 		return
 	}
 
-	// HTTP path will be duplicated
 	targetURL := g.buildTargetURL(serverURL, "", "")
 
-	// Create reverse proxy
 	proxy := httputil.NewSingleHostReverseProxy(&targetURL)
 
-	// Error handling
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		log.Printf("Proxy error for server %s: %v", mcpServerURL, err)
 		c.JSON(http.StatusBadGateway, gin.H{
@@ -293,21 +362,15 @@ func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
 		})
 	}
 
-	// Create Director to modify request
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
-		// Execute original Director first
 		originalDirector(req)
-
-		// Remove headers used internally by gateway
 		req.Header.Del(constants.HeaderMCPServerURL)
 	}
 
-	// Execute reverse proxy
 	proxy.ServeHTTP(c.Writer, c.Request)
 }
 
-// GetRouter gets router instance
 func (g *MCPGateway) GetRouter() *gin.RouterGroup {
 	return g.router
 }
