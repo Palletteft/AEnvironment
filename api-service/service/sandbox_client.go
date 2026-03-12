@@ -8,8 +8,9 @@ import (
 
 	"api-service/models"
 
-	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	backend "envhub/models"
+
+	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -99,7 +100,8 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	}
 	s.mu.Unlock()
 
-	s.Registry.Register(sandboxID, sb)
+	capabilities := GetCapabilitiesForTemplate(template)
+	s.Registry.Register(sandboxID, sb, capabilities)
 
 	mcpURL := sb.GetMcpURL()
 	mcpToken := ""

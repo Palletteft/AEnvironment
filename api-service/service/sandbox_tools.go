@@ -135,22 +135,31 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 	return tools
 }
 
+// sandboxEntry holds a dispatcher and the pre-generated builtin tool definitions for an instance.
+type sandboxEntry struct {
+	dispatcher   *SandboxToolDispatcher
+	builtinTools []mcp.Tool
+}
+
 // SandboxRegistry manages sandbox instances for tool dispatching.
 type SandboxRegistry struct {
 	mu        sync.RWMutex
-	instances map[string]*SandboxToolDispatcher
+	instances map[string]*sandboxEntry
 }
 
 func NewSandboxRegistry() *SandboxRegistry {
 	return &SandboxRegistry{
-		instances: make(map[string]*SandboxToolDispatcher),
+		instances: make(map[string]*sandboxEntry),
 	}
 }
 
-func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox) {
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.instances[sandboxID] = NewSandboxToolDispatcher(sb)
+	r.instances[sandboxID] = &sandboxEntry{
+		dispatcher:   NewSandboxToolDispatcher(sb),
+		builtinTools: GenerateBuiltinTools(capabilities),
+	}
 }
 
 func (r *SandboxRegistry) Unregister(sandboxID string) {
@@ -162,7 +171,20 @@ func (r *SandboxRegistry) Unregister(sandboxID string) {
 func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.instances[sandboxID]
+	if entry, ok := r.instances[sandboxID]; ok {
+		return entry.dispatcher
+	}
+	return nil
+}
+
+// GetBuiltinTools returns the pre-generated builtin tool definitions for a sandbox instance.
+func (r *SandboxRegistry) GetBuiltinTools(sandboxID string) []mcp.Tool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if entry, ok := r.instances[sandboxID]; ok {
+		return entry.builtinTools
+	}
+	return nil
 }
 
 // SandboxToolDispatcher routes call_tool requests to the sandbox SDK.

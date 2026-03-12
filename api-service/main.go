@@ -50,7 +50,7 @@ var (
 
 func init() {
 	pflag.StringVar(&scheduleAddr, "schedule-addr", "", "Meta service address (host:port)")
-	pflag.StringVar(&scheduleType, "schedule-type", "local", "sandbox service schedule type, currently only 'k8s', 'standard' support")
+	pflag.StringVar(&scheduleType, "schedule-type", "sandbox", "sandbox service schedule type, currently only 'k8s', 'standard' support")
 	pflag.StringVar(&backendAddr, "backend-addr", "https://compass.llm.test.shopee.io/aenv-envhub/", "backend service address (host:port)")
 
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
@@ -117,10 +117,10 @@ func main() {
 	case "local":
 		scheduleClient = service.NewDockerEnvInstanceService()
 	case "sandbox":
-		if sandboxAPIKey == "" {
-			log.Fatalf("sandbox-api-key is required when schedule-type=sandbox")
-		}
-		sandboxSvc := service.NewSandboxEnvInstanceService(sandboxAPIKey, sandboxAPIURL)
+		//if sandboxAPIKey == "" {
+		//	log.Fatalf("sandbox-api-key is required when schedule-type=sandbox")
+		//}
+		sandboxSvc := service.NewSandboxEnvInstanceService("sb_pkey_5c01c82fb89599291f27b9516ff39caad754cd0d34d5ab3e9599f9402b549418", "https://space.shopee.io/apis/sts/sandbox/nonlive/sb")
 		scheduleClient = sandboxSvc
 		sandboxRegistry = sandboxSvc.Registry
 	default:

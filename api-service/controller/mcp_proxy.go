@@ -80,9 +80,9 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	}
 
 	if proxyURL != "" {
-		// For non-SSE POST requests, try to intercept sandbox builtin tool calls
+		// For non-SSE POST requests, try to intercept sandbox-related MCP requests
 		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {
-			if handled := g.tryHandleSandboxToolCall(c); handled {
+			if handled := g.tryHandleSandboxMCPRequest(c, proxyURL); handled {
 				return
 			}
 		}
@@ -97,14 +97,14 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	}
 }
 
-// tryHandleSandboxToolCall peeks at the JSON-RPC body to check if this is
-// a tools/call for a sandbox builtin tool. Returns true if handled.
-func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
+// tryHandleSandboxMCPRequest peeks at the JSON-RPC body to intercept:
+//   - tools/list: proxy to instance, then merge sandbox builtin tools into the response
+//   - tools/call: handle sandbox_ prefixed tools directly via the dispatcher
+func (g *MCPGateway) tryHandleSandboxMCPRequest(c *gin.Context, proxyURL string) bool {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		return false
 	}
-	// Always restore the body for potential downstream proxy usage
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
 
 	var rpcReq struct {
@@ -117,15 +117,70 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 		return false
 	}
 
-	if rpcReq.Method != "tools/call" {
+	switch rpcReq.Method {
+	case "tools/list":
+		return g.handleSandboxToolList(c, proxyURL, body, rpcReq.ID)
+	case "tools/call":
+		return g.handleSandboxToolCall(c, rpcReq.ID, rpcReq.Params)
+	default:
+		return false
+	}
+}
+
+// handleSandboxToolList proxies tools/list to the instance, then merges sandbox builtin tools.
+func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqBody []byte, rpcID json.RawMessage) bool {
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	builtinTools := g.sandboxRegistry.GetBuiltinTools(instanceID)
+	if builtinTools == nil {
 		return false
 	}
 
+	// Proxy tools/list to the instance's MCP server to get custom tools
+	var customToolsRaw []json.RawMessage
+	client := &http.Client{Timeout: 10 * time.Second}
+	proxyReq, err := http.NewRequestWithContext(c.Request.Context(), "POST", proxyURL, bytes.NewReader(reqBody))
+	if err == nil {
+		proxyReq.Header.Set(HeaderContentType, ContentTypeJSON)
+		resp, err := client.Do(proxyReq)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				respBody, _ := io.ReadAll(resp.Body)
+				var rpcResp struct {
+					Result struct {
+						Tools []json.RawMessage `json:"tools"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(respBody, &rpcResp) == nil {
+					customToolsRaw = rpcResp.Result.Tools
+				}
+			}
+		}
+	}
+
+	// Serialize builtin tools to the same JSON format
+	builtinToolsRaw := make([]json.RawMessage, 0, len(builtinTools))
+	for _, t := range builtinTools {
+		if data, err := json.Marshal(t); err == nil {
+			builtinToolsRaw = append(builtinToolsRaw, data)
+		}
+	}
+
+	allTools := append(customToolsRaw, builtinToolsRaw...)
+
+	g.respondJSONRPC(c, rpcID, map[string]interface{}{
+		"tools": allTools,
+	})
+	return true
+}
+
+// handleSandboxToolCall dispatches sandbox_ prefixed tools directly to the SDK.
+func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage, params json.RawMessage) bool {
 	var callParams struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
 	}
-	if json.Unmarshal(rpcReq.Params, &callParams) != nil {
+	if json.Unmarshal(params, &callParams) != nil {
 		return false
 	}
 
@@ -133,10 +188,9 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 		return false
 	}
 
-	// This is a sandbox builtin tool call — handle it directly
 	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 	if instanceID == "" {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "missing " + constants.HeaderEnvInstanceID + " header"},
 			},
@@ -147,7 +201,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 
 	dispatcher := g.sandboxRegistry.Get(instanceID)
 	if dispatcher == nil {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "sandbox instance not found: " + instanceID},
 			},
@@ -158,7 +212,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 
 	result, err := dispatcher.CallTool(c.Request.Context(), callParams.Name, callParams.Arguments)
 	if err != nil {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "sandbox tool error: " + err.Error()},
 			},
@@ -167,7 +221,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 		return true
 	}
 
-	g.respondJSONRPC(c, rpcReq.ID, result)
+	g.respondJSONRPC(c, rpcID, result)
 	return true
 }
 
