@@ -2,7 +2,7 @@ package config
 
 type ApplicationConfig struct {
 	RedisConfig    *RedisConfig    `json:"redis"`
-	SandboxConfig  *SandboxConfig  `json:"sandbox,omitempty"`
+	SandboxConfig  *SandboxConfig  `json:"sandbox"`
 	BackendConfig  *BackendConfig  `json:"backend,omitempty"`
 }
 
