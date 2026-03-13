@@ -36,41 +36,26 @@ import (
 )
 
 var (
-	scheduleAddr  string
-	scheduleType  string
-	backendAddr   string
-	redisAddr     string
-	redisPassword string
-	qps           int64
+	scheduleAddr string
+	scheduleType string
+	qps          int64
 	// Token cache configuration
 	tokenEnabled         bool
 	tokenCacheMaxEntries int
 	tokenCacheTTLMinutes int
 	cleanupInterval      string
-	// Sandbox configuration
-	sandboxAPIKey string
-	sandboxAPIURL string
-	// Config center
-	useConfigCenter bool
 )
 
 func init() {
 	pflag.StringVar(&scheduleAddr, "schedule-addr", "", "Meta service address (host:port)")
 	pflag.StringVar(&scheduleType, "schedule-type", "sandbox", "sandbox service schedule type, currently only 'k8s', 'standard' support")
-	pflag.StringVar(&backendAddr, "backend-addr", "https://compass.llm.test.shopee.io/aenv-envhub/", "backend service address (host:port)")
 
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
 	pflag.IntVar(&tokenCacheMaxEntries, "token-cache-max-entries", 1000, "Maximum number of token cache entries (default 1000)")
 	pflag.IntVar(&tokenCacheTTLMinutes, "token-cache-ttl-minutes", 1, "Token cache TTL in minutes (default 1)")
 
-	pflag.StringVar(&redisAddr, "redis-addr", "", "Redis address (host:port)")
-	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
 	pflag.StringVar(&cleanupInterval, "cleanup-interval", "5m", "Cleanup service interval (e.g., 5m, 1h)")
-
-	pflag.StringVar(&sandboxAPIKey, "sandbox-api-key", "", "Sandbox API key (required when schedule-type=sandbox)")
-	pflag.StringVar(&sandboxAPIURL, "sandbox-api-url", "", "Sandbox API URL (optional, uses SDK default if empty)")
-	pflag.BoolVar(&useConfigCenter, "use-config-center", false, "Load configuration from config center instead of flags")
 }
 
 func healthChecker(c *gin.Context) {
@@ -99,42 +84,33 @@ func main() {
 	}()
 	mainRouter.Use(middleware.LoggingMiddleware(logger))
 
-	// Initialize config center if enabled
-	if useConfigCenter {
-		appconfig.Init(constants.ConfigGroup, constants.ConfigProject, constants.ConfigEnvNamespaces)
-		if err := dal.Init(); err != nil {
-			log.Fatalf("Failed to initialize dal: %v", err)
-		}
+	// Initialize config center and data access layer
+	appconfig.Init(constants.ConfigGroup, constants.ConfigProject, constants.ConfigEnvNamespaces)
+	if err := dal.Init(); err != nil {
+		log.Fatalf("Failed to initialize dal: %v", err)
 	}
 
-	// Initialize Redis client: prefer config center, fall back to flags
+	// Redis client from config center
 	var redisClient *service.RedisClient
-	if useConfigCenter && dalredis.Client != nil {
+	if dalredis.Client != nil {
 		redisClient = service.NewRedisClient(dalredis.Client)
-	} else if redisAddr != "" {
-		redisClient = service.InitRedis(redisAddr, redisPassword)
 	}
 
-	// Resolve sandbox config: prefer config center, fall back to flags
-	sbAPIKey := sandboxAPIKey
-	sbAPIURL := sandboxAPIURL
-	if useConfigCenter && appconfig.AppCf.SandboxConfig != nil {
-		if appconfig.AppCf.SandboxConfig.APIKey != "" {
-			sbAPIKey = appconfig.AppCf.SandboxConfig.APIKey
-		}
-		if appconfig.AppCf.SandboxConfig.APIURL != "" {
-			sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
-		}
+	// Sandbox config from config center
+	var sbAPIKey, sbAPIURL string
+	if appconfig.AppCf.SandboxConfig != nil {
+		sbAPIKey = appconfig.AppCf.SandboxConfig.APIKey
+		sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
 	}
 
-	// Resolve backend addr: prefer config center, fall back to flags
-	resolvedBackendAddr := backendAddr
-	if useConfigCenter && appconfig.AppCf.BackendConfig != nil && appconfig.AppCf.BackendConfig.Addr != "" {
-		resolvedBackendAddr = appconfig.AppCf.BackendConfig.Addr
+	// Backend addr from config center
+	var backendAddr string
+	if appconfig.AppCf.BackendConfig != nil {
+		backendAddr = appconfig.AppCf.BackendConfig.Addr
 	}
 
 	ttl := time.Duration(tokenCacheTTLMinutes) * time.Minute
-	backendClient, err := service.NewBackendClient(resolvedBackendAddr, tokenCacheMaxEntries, ttl)
+	backendClient, err := service.NewBackendClient(backendAddr, tokenCacheMaxEntries, ttl)
 	if err != nil {
 		log.Fatalf("Failed to create backend client: %v", err)
 	}

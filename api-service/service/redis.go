@@ -53,29 +53,6 @@ func NewRedisClient(client *redis.Client) *RedisClient {
 	return rc
 }
 
-// InitRedis creates a RedisClient directly from addr/password (fallback for dev mode).
-func InitRedis(addr, password string) *RedisClient {
-	client := redis.NewClient(&redis.Options{
-		Addr:     addr,
-		Password: password,
-		DB:       0,
-	})
-
-	ctx := context.Background()
-	_, err := client.Ping(ctx).Result()
-	if err != nil {
-		log.Fatal("Failed to connect to Redis:", err)
-	}
-
-	log.Println("Connected to Redis (via flags)")
-
-	RedisClientInstance = &RedisClient{
-		client: client,
-		ctx:    ctx,
-	}
-	return RedisClientInstance
-}
-
 // StoreEnvInstanceToRedis stores EnvInstance to Redis (signature unchanged)
 func StoreEnvInstanceToRedis(token string, envInstance *models.EnvInstance) (bool, error) {
 	return RedisClientInstance.StoreEnvInstanceToRedis(token, envInstance)
