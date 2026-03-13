@@ -28,37 +28,29 @@ import (
 	"github.com/go-redis/redis/v8"
 )
 
-// RedisClient wraps Redis client (same name as original var)
-var RedisClientInstance *RedisClient // Global singleton (new struct)
+var RedisClientInstance *RedisClient
 
-// RedisClient struct definition
 type RedisClient struct {
 	client *redis.Client
 	ctx    context.Context
 }
 
-// InitRedis initializes global RedisClient instance (preserves original function signature)
-func InitRedis(addr, password string) *RedisClient {
-	client := redis.NewClient(&redis.Options{
-		Addr:     addr,
-		Password: password,
-		DB:       0,
-	})
+func (rc *RedisClient) Client() *redis.Client {
+	return rc.client
+}
 
-	ctx := context.Background()
-	_, err := client.Ping(ctx).Result()
-	if err != nil {
-		log.Fatal("Failed to connect to Redis:", err)
+// NewRedisClient wraps an existing *redis.Client into the service-level RedisClient.
+// This is the primary way to create a RedisClient after dal/redis.Init() has run.
+func NewRedisClient(client *redis.Client) *RedisClient {
+	if client == nil {
+		return nil
 	}
-
-	log.Println("Connected to Redis")
-
-	// Assign to global RedisClient (struct)
-	RedisClientInstance = &RedisClient{
+	rc := &RedisClient{
 		client: client,
-		ctx:    ctx,
+		ctx:    context.Background(),
 	}
-	return RedisClientInstance
+	RedisClientInstance = rc
+	return rc
 }
 
 // StoreEnvInstanceToRedis stores EnvInstance to Redis (signature unchanged)

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -73,15 +74,32 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
 
+	// For sandbox instances, override proxyURL and inject tunnel routing headers
+	// BEFORE any routing (including health check), so that:
+	// 1. Health check proxies to the real sandbox, not back to the gateway
+	// 2. All MCP requests carry the tunnel headers needed for routing
+	if g.sandboxRegistry != nil {
+		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
+			proxyURL = registeredURL
+			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
+		}
+		if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
+			for k, v := range tunnelHeaders {
+				c.Request.Header.Set(k, v)
+			}
+		}
+	}
+
 	if path == PathHealth {
 		g.healthCheck(c)
 		return
 	}
 
 	if proxyURL != "" {
-		// For non-SSE POST requests, try to intercept sandbox builtin tool calls
+		// For non-SSE POST requests, try to intercept sandbox-related MCP requests
 		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {
-			if handled := g.tryHandleSandboxToolCall(c); handled {
+			if handled := g.tryHandleSandboxMCPRequest(c, proxyURL); handled {
 				return
 			}
 		}
@@ -96,14 +114,18 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	}
 }
 
-// tryHandleSandboxToolCall peeks at the JSON-RPC body to check if this is
-// a tools/call for a sandbox builtin tool. Returns true if handled.
-func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
+// tryHandleSandboxMCPRequest peeks at the JSON-RPC body to handle MCP protocol
+// for sandbox instances at the gateway level:
+//   - initialize: return server capabilities directly
+//   - notifications/initialized: acknowledge
+//   - tools/list: return builtin tools (merged with custom tools if available)
+//   - tools/call: dispatch sandbox_ tools via SDK, proxy others
+//   - ping: respond with empty result
+func (g *MCPGateway) tryHandleSandboxMCPRequest(c *gin.Context, proxyURL string) bool {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		return false
 	}
-	// Always restore the body for potential downstream proxy usage
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
 
 	var rpcReq struct {
@@ -116,26 +138,117 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 		return false
 	}
 
-	if rpcReq.Method != "tools/call" {
+	switch rpcReq.Method {
+	case "initialize":
+		return g.handleSandboxInitialize(c, rpcReq.ID)
+	case "notifications/initialized":
+		c.Status(http.StatusOK)
+		return true
+	case "tools/list":
+		return g.handleSandboxToolList(c, proxyURL, body, rpcReq.ID)
+	case "tools/call":
+		return g.handleSandboxToolCall(c, rpcReq.ID, rpcReq.Params)
+	case "ping":
+		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{})
+		return true
+	default:
+		return false
+	}
+}
+
+// handleSandboxInitialize returns MCP server capabilities directly without proxying.
+func (g *MCPGateway) handleSandboxInitialize(c *gin.Context, rpcID json.RawMessage) bool {
+	g.respondJSONRPC(c, rpcID, map[string]interface{}{
+		"protocolVersion": "2025-03-26",
+		"capabilities": map[string]interface{}{
+			"tools": map[string]interface{}{},
+		},
+		"serverInfo": map[string]interface{}{
+			"name":    "aenv-sandbox-gateway",
+			"version": "1.0.0",
+		},
+	})
+	return true
+}
+
+// handleSandboxToolList proxies tools/list to the instance, then merges sandbox builtin tools.
+func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqBody []byte, rpcID json.RawMessage) bool {
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	builtinTools := g.sandboxRegistry.GetBuiltinTools(instanceID)
+	if builtinTools == nil {
 		return false
 	}
 
+	// Proxy tools/list to the instance's MCP server to get custom tools.
+	// Forward tunnel routing headers so the request reaches the correct sandbox.
+	var customToolsRaw []json.RawMessage
+	client := &http.Client{Timeout: 10 * time.Second}
+	proxyReq, err := http.NewRequestWithContext(c.Request.Context(), "POST", proxyURL, bytes.NewReader(reqBody))
+	if err == nil {
+		proxyReq.Header.Set(HeaderContentType, ContentTypeJSON)
+		for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port", "Authorization"} {
+			if v := c.GetHeader(h); v != "" {
+				proxyReq.Header.Set(h, v)
+			}
+		}
+		resp, err := client.Do(proxyReq)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				respBody, _ := io.ReadAll(resp.Body)
+				var rpcResp struct {
+					Result struct {
+						Tools []json.RawMessage `json:"tools"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(respBody, &rpcResp) == nil {
+					customToolsRaw = rpcResp.Result.Tools
+				}
+			}
+		}
+	}
+
+	// Serialize builtin tools to the same JSON format
+	builtinToolsRaw := make([]json.RawMessage, 0, len(builtinTools))
+	for _, t := range builtinTools {
+		if data, err := json.Marshal(t); err == nil {
+			builtinToolsRaw = append(builtinToolsRaw, data)
+		}
+	}
+
+	allTools := append(customToolsRaw, builtinToolsRaw...)
+
+	g.respondJSONRPC(c, rpcID, map[string]interface{}{
+		"tools": allTools,
+	})
+	return true
+}
+
+// handleSandboxToolCall dispatches sandbox_ prefixed tools via the SDK.
+// Non-builtin tools return a "tool not found" error since the sandbox MCP gateway
+// may not have custom servers registered.
+func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage, params json.RawMessage) bool {
 	var callParams struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
 	}
-	if json.Unmarshal(rpcReq.Params, &callParams) != nil {
+	if json.Unmarshal(params, &callParams) != nil {
 		return false
 	}
 
 	if !service.IsSandboxBuiltinTool(callParams.Name) {
-		return false
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "tool not found: " + callParams.Name},
+			},
+			"isError": true,
+		})
+		return true
 	}
 
-	// This is a sandbox builtin tool call — handle it directly
 	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 	if instanceID == "" {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "missing " + constants.HeaderEnvInstanceID + " header"},
 			},
@@ -146,7 +259,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 
 	dispatcher := g.sandboxRegistry.Get(instanceID)
 	if dispatcher == nil {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "sandbox instance not found: " + instanceID},
 			},
@@ -157,7 +270,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 
 	result, err := dispatcher.CallTool(c.Request.Context(), callParams.Name, callParams.Arguments)
 	if err != nil {
-		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "sandbox tool error: " + err.Error()},
 			},
@@ -166,7 +279,7 @@ func (g *MCPGateway) tryHandleSandboxToolCall(c *gin.Context) bool {
 		return true
 	}
 
-	g.respondJSONRPC(c, rpcReq.ID, result)
+	g.respondJSONRPC(c, rpcID, result)
 	return true
 }
 
@@ -180,9 +293,85 @@ func (g *MCPGateway) respondJSONRPC(c *gin.Context, id json.RawMessage, result i
 }
 
 func (g *MCPGateway) healthCheck(c *gin.Context) {
+	proxyURL := c.GetHeader(constants.HeaderMCPServerURL)
+	if proxyURL == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data": gin.H{
+				"status":  "healthy",
+				"message": "MCP Gateway is running",
+			},
+		})
+		return
+	}
+
+	// Proxy health check to the target instance to verify it's actually reachable
+	parsed, err := url.Parse(proxyURL)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "invalid proxy URL: " + err.Error(),
+		})
+		return
+	}
+
+	targetHealthURL := *parsed
+	targetHealthURL.Path = "/health"
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequestWithContext(c.Request.Context(), "GET", targetHealthURL.String(), nil)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "failed to create health request: " + err.Error(),
+		})
+		return
+	}
+	// Forward tunnel routing headers so the request reaches the correct sandbox
+	for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port"} {
+		if v := c.GetHeader(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "instance not reachable: " + err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "instance health check returned " + resp.Status,
+		})
+		return
+	}
+
+	var result map[string]interface{}
+	if json.Unmarshal(body, &result) == nil {
+		if _, ok := result["success"]; ok {
+			c.JSON(http.StatusOK, result)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data":    result,
+		})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"status":  "healthy",
-		"message": "MCP Gateway is running",
+		"success": true,
+		"data": gin.H{
+			"status":  "healthy",
+			"message": string(body),
+		},
 	})
 }
 

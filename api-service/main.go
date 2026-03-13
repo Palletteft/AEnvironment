@@ -22,7 +22,11 @@ import (
 	"net/http"
 	"time"
 
+	appconfig "api-service/config"
+	"api-service/constants"
 	"api-service/controller"
+	"api-service/dal"
+	dalredis "api-service/dal/redis"
 	"api-service/middleware"
 	"api-service/service"
 
@@ -32,38 +36,26 @@ import (
 )
 
 var (
-	scheduleAddr  string
-	scheduleType  string
-	backendAddr   string
-	redisAddr     string
-	redisPassword string
-	qps           int64
-	// New: token cache configuration
+	scheduleAddr string
+	scheduleType string
+	qps          int64
+	// Token cache configuration
 	tokenEnabled         bool
 	tokenCacheMaxEntries int
 	tokenCacheTTLMinutes int
 	cleanupInterval      string
-	// Sandbox configuration
-	sandboxAPIKey string
-	sandboxAPIURL string
 )
 
 func init() {
 	pflag.StringVar(&scheduleAddr, "schedule-addr", "", "Meta service address (host:port)")
-	pflag.StringVar(&scheduleType, "schedule-type", "local", "sandbox service schedule type, currently only 'k8s', 'standard' support")
-	pflag.StringVar(&backendAddr, "backend-addr", "https://compass.llm.test.shopee.io/aenv-envhub/", "backend service address (host:port)")
+	pflag.StringVar(&scheduleType, "schedule-type", "sandbox", "sandbox service schedule type, currently only 'k8s', 'standard' support")
 
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
 	pflag.IntVar(&tokenCacheMaxEntries, "token-cache-max-entries", 1000, "Maximum number of token cache entries (default 1000)")
 	pflag.IntVar(&tokenCacheTTLMinutes, "token-cache-ttl-minutes", 1, "Token cache TTL in minutes (default 1)")
 
-	pflag.StringVar(&redisAddr, "redis-addr", "", "Redis address (host:port)")
-	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
 	pflag.StringVar(&cleanupInterval, "cleanup-interval", "5m", "Cleanup service interval (e.g., 5m, 1h)")
-
-	pflag.StringVar(&sandboxAPIKey, "sandbox-api-key", "", "Sandbox API key (required when schedule-type=sandbox)")
-	pflag.StringVar(&sandboxAPIURL, "sandbox-api-url", "", "Sandbox API URL (optional, uses SDK default if empty)")
 }
 
 func healthChecker(c *gin.Context) {
@@ -91,12 +83,32 @@ func main() {
 		}
 	}()
 	mainRouter.Use(middleware.LoggingMiddleware(logger))
-	// Main route configuration
-	var redisClient *service.RedisClient = nil
-	if redisAddr != "" {
-		redisClient = service.InitRedis(redisAddr, redisPassword)
+
+	// Initialize config center and data access layer
+	appconfig.Init(constants.ConfigGroup, constants.ConfigProject, constants.ConfigEnvNamespaces)
+	if err := dal.Init(); err != nil {
+		log.Fatalf("Failed to initialize dal: %v", err)
 	}
-	// Create BackendClient, pass cache configuration
+
+	// Redis client from config center
+	var redisClient *service.RedisClient
+	if dalredis.Client != nil {
+		redisClient = service.NewRedisClient(dalredis.Client)
+	}
+
+	// Sandbox config from config center
+	var sbAPIKey, sbAPIURL string
+	if appconfig.AppCf.SandboxConfig != nil {
+		sbAPIKey = appconfig.AppCf.SandboxConfig.APIKey
+		sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
+	}
+
+	// Backend addr from config center
+	var backendAddr string
+	if appconfig.AppCf.BackendConfig != nil {
+		backendAddr = appconfig.AppCf.BackendConfig.Addr
+	}
+
 	ttl := time.Duration(tokenCacheTTLMinutes) * time.Minute
 	backendClient, err := service.NewBackendClient(backendAddr, tokenCacheMaxEntries, ttl)
 	if err != nil {
@@ -117,10 +129,13 @@ func main() {
 	case "local":
 		scheduleClient = service.NewDockerEnvInstanceService()
 	case "sandbox":
-		if sandboxAPIKey == "" {
-			log.Fatalf("sandbox-api-key is required when schedule-type=sandbox")
+		var sandboxStore service.SandboxStore
+		if redisClient != nil {
+			sandboxStore = service.NewRedisSandboxStore(redisClient.Client())
+		} else {
+			sandboxStore = service.NewMemorySandboxStore()
 		}
-		sandboxSvc := service.NewSandboxEnvInstanceService(sandboxAPIKey, sandboxAPIURL)
+		sandboxSvc := service.NewSandboxEnvInstanceService(sbAPIKey, sbAPIURL, sandboxStore)
 		scheduleClient = sandboxSvc
 		sandboxRegistry = sandboxSvc.Registry
 	default:
