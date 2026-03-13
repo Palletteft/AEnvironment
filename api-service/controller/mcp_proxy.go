@@ -74,20 +74,26 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
 
-	if path == PathHealth {
-		g.healthCheck(c)
-		return
-	}
-
-	// For sandbox instances, override proxyURL with the correct MCP URL from the registry.
-	// The SDK-constructed proxy URL (from instance IP) may be wrong (e.g. localhost)
-	// because SandboxDomain != accessible MCP URL.
+	// For sandbox instances, override proxyURL and inject tunnel routing headers
+	// BEFORE any routing (including health check), so that:
+	// 1. Health check proxies to the real sandbox, not back to the gateway
+	// 2. All MCP requests carry the tunnel headers needed for routing
 	if g.sandboxRegistry != nil {
 		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
 			proxyURL = registeredURL
 			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
 		}
+		if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
+			for k, v := range tunnelHeaders {
+				c.Request.Header.Set(k, v)
+			}
+		}
+	}
+
+	if path == PathHealth {
+		g.healthCheck(c)
+		return
 	}
 
 	if proxyURL != "" {
@@ -146,12 +152,18 @@ func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqB
 		return false
 	}
 
-	// Proxy tools/list to the instance's MCP server to get custom tools
+	// Proxy tools/list to the instance's MCP server to get custom tools.
+	// Forward tunnel routing headers so the request reaches the correct sandbox.
 	var customToolsRaw []json.RawMessage
 	client := &http.Client{Timeout: 10 * time.Second}
 	proxyReq, err := http.NewRequestWithContext(c.Request.Context(), "POST", proxyURL, bytes.NewReader(reqBody))
 	if err == nil {
 		proxyReq.Header.Set(HeaderContentType, ContentTypeJSON)
+		for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port", "Authorization"} {
+			if v := c.GetHeader(h); v != "" {
+				proxyReq.Header.Set(h, v)
+			}
+		}
 		resp, err := client.Do(proxyReq)
 		if err == nil {
 			defer resp.Body.Close()

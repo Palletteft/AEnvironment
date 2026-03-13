@@ -135,11 +135,13 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 	return tools
 }
 
-// sandboxEntry holds a dispatcher, builtin tool definitions, and the accessible MCP URL for an instance.
+// sandboxEntry holds a dispatcher, builtin tool definitions, the accessible MCP URL,
+// and tunnel routing headers for an instance.
 type sandboxEntry struct {
-	dispatcher   *SandboxToolDispatcher
-	builtinTools []mcp.Tool
-	mcpURL       string
+	dispatcher    *SandboxToolDispatcher
+	builtinTools  []mcp.Tool
+	mcpURL        string
+	tunnelHeaders map[string]string // X-Access-Token, X-Sandbox-ID, X-Sandbox-Port
 }
 
 // SandboxRegistry manages sandbox instances for tool dispatching.
@@ -154,13 +156,21 @@ func NewSandboxRegistry() *SandboxRegistry {
 	}
 }
 
-func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string) {
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string, tunnelHeaders map[string]string) {
+	// Override X-Sandbox-Port to MCP gateway port for MCP traffic routing
+	mcpHeaders := make(map[string]string, len(tunnelHeaders))
+	for k, v := range tunnelHeaders {
+		mcpHeaders[k] = v
+	}
+	mcpHeaders["X-Sandbox-Port"] = fmt.Sprintf("%d", sandbox.McpPort)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.instances[sandboxID] = &sandboxEntry{
-		dispatcher:   NewSandboxToolDispatcher(sb),
-		builtinTools: GenerateBuiltinTools(capabilities),
-		mcpURL:       mcpURL,
+		dispatcher:    NewSandboxToolDispatcher(sb),
+		builtinTools:  GenerateBuiltinTools(capabilities),
+		mcpURL:        mcpURL,
+		tunnelHeaders: mcpHeaders,
 	}
 }
 
@@ -197,6 +207,17 @@ func (r *SandboxRegistry) GetMcpURL(sandboxID string) string {
 		return entry.mcpURL
 	}
 	return ""
+}
+
+// GetTunnelHeaders returns the tunnel routing headers needed to proxy requests
+// to a sandbox instance (X-Access-Token, X-Sandbox-ID, X-Sandbox-Port).
+func (r *SandboxRegistry) GetTunnelHeaders(sandboxID string) map[string]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if entry, ok := r.instances[sandboxID]; ok {
+		return entry.tunnelHeaders
+	}
+	return nil
 }
 
 // SandboxToolDispatcher routes call_tool requests to the sandbox SDK.

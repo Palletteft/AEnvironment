@@ -102,7 +102,10 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 
 	mcpURL := sb.GetMcpURL()
 	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities, mcpURL)
+
+	// NewSandbox returns the concrete *sandbox type which has GetSandboxHeaders()
+	tunnelHeaders := sb.GetSandboxHeaders()
+	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders)
 
 	mcpToken := ""
 	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil {
@@ -163,8 +166,8 @@ func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstan
 
 func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 	s.mu.Lock()
-	if sb, ok := s.sandboxes[id]; ok {
-		sb.Close()
+	sb, hasSb := s.sandboxes[id]
+	if hasSb {
 		delete(s.sandboxes, id)
 	}
 	delete(s.metadata, id)
@@ -172,9 +175,15 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 
 	s.Registry.Unregister(id)
 
-	_, err := sandbox.KillSandbox(id, s.connectionConfig)
-	if err != nil {
-		return fmt.Errorf("failed to kill sandbox: %w", err)
+	if hasSb {
+		// Kill() both deletes the sandbox via API and releases held resources
+		if _, err := sb.Kill(); err != nil {
+			return fmt.Errorf("failed to kill sandbox: %w", err)
+		}
+	} else {
+		if _, err := sandbox.KillSandbox(id, s.connectionConfig); err != nil {
+			return fmt.Errorf("failed to kill sandbox: %w", err)
+		}
 	}
 
 	log.Infof("sandbox deleted: id=%s", id)
