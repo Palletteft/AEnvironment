@@ -30,7 +30,9 @@ func Init() error {
 	Client = redis.NewClient(opts)
 
 	if _, err := Client.Ping(context.Background()).Result(); err != nil {
-		return fmt.Errorf("failed to connect to redis at %s: %w", addr, err)
+		log.Printf("WARNING: redis at %s is not reachable, running without redis: %v", addr, err)
+		Client = nil
+		return nil
 	}
 
 	log.Printf("connected to redis at %s", addr)
