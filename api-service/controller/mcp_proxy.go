@@ -284,7 +284,21 @@ func (g *MCPGateway) healthCheck(c *gin.Context) {
 	targetHealthURL.Path = "/health"
 
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(targetHealthURL.String())
+	req, err := http.NewRequestWithContext(c.Request.Context(), "GET", targetHealthURL.String(), nil)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"success": false,
+			"error":   "failed to create health request: " + err.Error(),
+		})
+		return
+	}
+	// Forward tunnel routing headers so the request reaches the correct sandbox
+	for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port"} {
+		if v := c.GetHeader(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{
 			"success": false,
