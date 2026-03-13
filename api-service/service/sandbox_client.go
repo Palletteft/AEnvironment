@@ -167,6 +167,10 @@ func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstan
 	if stored, err := s.Store.Get(context.Background(), id); err == nil && stored != nil {
 		instance.Env = &backend.Env{Name: stored.EnvName, Version: stored.EnvVersion}
 		instance.Owner = stored.Owner
+		if stored.McpURL != "" {
+			instance.McpURL = stored.McpURL
+			instance.IP = stored.McpURL
+		}
 	}
 
 	return instance, nil
