@@ -28,16 +28,32 @@ import (
 	"github.com/go-redis/redis/v8"
 )
 
-// RedisClient wraps Redis client (same name as original var)
-var RedisClientInstance *RedisClient // Global singleton (new struct)
+var RedisClientInstance *RedisClient
 
-// RedisClient struct definition
 type RedisClient struct {
 	client *redis.Client
 	ctx    context.Context
 }
 
-// InitRedis initializes global RedisClient instance (preserves original function signature)
+func (rc *RedisClient) Client() *redis.Client {
+	return rc.client
+}
+
+// NewRedisClient wraps an existing *redis.Client into the service-level RedisClient.
+// This is the primary way to create a RedisClient after dal/redis.Init() has run.
+func NewRedisClient(client *redis.Client) *RedisClient {
+	if client == nil {
+		return nil
+	}
+	rc := &RedisClient{
+		client: client,
+		ctx:    context.Background(),
+	}
+	RedisClientInstance = rc
+	return rc
+}
+
+// InitRedis creates a RedisClient directly from addr/password (fallback for dev mode).
 func InitRedis(addr, password string) *RedisClient {
 	client := redis.NewClient(&redis.Options{
 		Addr:     addr,
@@ -51,9 +67,8 @@ func InitRedis(addr, password string) *RedisClient {
 		log.Fatal("Failed to connect to Redis:", err)
 	}
 
-	log.Println("Connected to Redis")
+	log.Println("Connected to Redis (via flags)")
 
-	// Assign to global RedisClient (struct)
 	RedisClientInstance = &RedisClient{
 		client: client,
 		ctx:    ctx,

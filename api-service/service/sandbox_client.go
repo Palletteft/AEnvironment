@@ -19,20 +19,14 @@ import (
 type SandboxEnvInstanceService struct {
 	connectionConfig sandbox.ConnectionConfig
 	Registry         *SandboxRegistry
+	Store            SandboxStore
 
+	// Local hot cache for live SDK objects (not serializable).
 	mu        sync.RWMutex
 	sandboxes map[string]sandbox.Sandbox
-	metadata  map[string]*sandboxMeta // sandboxID -> metadata for listing
 }
 
-type sandboxMeta struct {
-	envName    string
-	envVersion string
-	owner      string
-	createdAt  time.Time
-}
-
-func NewSandboxEnvInstanceService(apiKey, apiURL string) *SandboxEnvInstanceService {
+func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *SandboxEnvInstanceService {
 	config := sandbox.ConnectionConfig{
 		APIKey: apiKey,
 	}
@@ -40,12 +34,13 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string) *SandboxEnvInstanceServ
 		config.APIURL = apiURL
 	}
 
-	return &SandboxEnvInstanceService{
+	svc := &SandboxEnvInstanceService{
 		connectionConfig: config,
-		Registry:         NewSandboxRegistry(),
+		Store:            store,
 		sandboxes:        make(map[string]sandbox.Sandbox),
-		metadata:         make(map[string]*sandboxMeta),
 	}
+	svc.Registry = NewSandboxRegistry(store, config)
+	return svc
 }
 
 func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error) {
@@ -88,17 +83,10 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		return nil, fmt.Errorf("failed to create sandbox: %w", err)
 	}
 
-	// NewSandbox returns *sandbox (concrete type) so GetSandboxID is available
 	sandboxID := sb.GetSandboxID()
 
 	s.mu.Lock()
 	s.sandboxes[sandboxID] = sb
-	s.metadata[sandboxID] = &sandboxMeta{
-		envName:    req.Name,
-		envVersion: req.Version,
-		owner:      owner,
-		createdAt:  time.Now(),
-	}
 	s.mu.Unlock()
 
 	mcpURL := sb.GetMcpURL()
@@ -111,8 +99,22 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		}
 	}
 
-	capabilities := GetCapabilitiesForTemplate(template)
 	tunnelHeaders := sb.GetSandboxHeaders()
+	storeInfo := &SandboxInstanceInfo{
+		EnvName:       req.Name,
+		EnvVersion:    req.Version,
+		Owner:         owner,
+		CreatedAt:     time.Now(),
+		Template:      template,
+		McpURL:        mcpURL,
+		TunnelHeaders: tunnelHeaders,
+	}
+	storeTTL := time.Duration(timeout) * time.Second
+	if err := s.Store.Save(ctx, sandboxID, storeInfo, storeTTL); err != nil {
+		log.Warnf("failed to persist sandbox metadata to store: %v", err)
+	}
+
+	capabilities := GetCapabilitiesForTemplate(template)
 	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders)
 
 	mcpToken := ""
@@ -162,12 +164,10 @@ func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstan
 		UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
 	}
 
-	s.mu.RLock()
-	if m, ok := s.metadata[id]; ok {
-		instance.Env = &backend.Env{Name: m.envName, Version: m.envVersion}
-		instance.Owner = m.owner
+	if stored, err := s.Store.Get(context.Background(), id); err == nil && stored != nil {
+		instance.Env = &backend.Env{Name: stored.EnvName, Version: stored.EnvVersion}
+		instance.Owner = stored.Owner
 	}
-	s.mu.RUnlock()
 
 	return instance, nil
 }
@@ -178,13 +178,14 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 	if hasSb {
 		delete(s.sandboxes, id)
 	}
-	delete(s.metadata, id)
 	s.mu.Unlock()
 
 	s.Registry.Unregister(id)
+	if err := s.Store.Delete(context.Background(), id); err != nil {
+		log.Warnf("failed to delete sandbox metadata from store: %v", err)
+	}
 
 	if hasSb {
-		// Kill() both deletes the sandbox via API and releases held resources
 		if _, err := sb.Kill(); err != nil {
 			return fmt.Errorf("failed to kill sandbox: %w", err)
 		}
@@ -199,28 +200,25 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 }
 
 func (s *SandboxEnvInstanceService) ListEnvInstances(envName string) ([]*models.EnvInstance, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	instances := make([]*models.EnvInstance, 0)
-	for id, m := range s.metadata {
-		if envName != "" && m.envName != envName {
-			continue
-		}
-		instance := &models.EnvInstance{
-			ID: id,
-			Env: &backend.Env{
-				Name:    m.envName,
-				Version: m.envVersion,
-			},
-			Status:    models.EnvInstanceStatusRunning.String(),
-			CreatedAt: m.createdAt.Format("2006-01-02 15:04:05"),
-			UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
-			Owner:     m.owner,
-		}
-		instances = append(instances, instance)
+	items, err := s.Store.List(context.Background(), envName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list sandbox instances: %w", err)
 	}
 
+	instances := make([]*models.EnvInstance, 0, len(items))
+	for id, info := range items {
+		instances = append(instances, &models.EnvInstance{
+			ID: id,
+			Env: &backend.Env{
+				Name:    info.EnvName,
+				Version: info.EnvVersion,
+			},
+			Status:    models.EnvInstanceStatusRunning.String(),
+			CreatedAt: info.CreatedAt.Format("2006-01-02 15:04:05"),
+			UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
+			Owner:     info.Owner,
+		})
+	}
 	return instances, nil
 }
 
@@ -229,15 +227,13 @@ func (s *SandboxEnvInstanceService) Warmup(_ *backend.Env) error {
 }
 
 func (s *SandboxEnvInstanceService) Cleanup() error {
-	s.mu.RLock()
-	ids := make([]string, 0, len(s.sandboxes))
-	for id := range s.sandboxes {
-		ids = append(ids, id)
+	items, err := s.Store.List(context.Background(), "")
+	if err != nil {
+		return fmt.Errorf("failed to list sandbox instances for cleanup: %w", err)
 	}
-	s.mu.RUnlock()
 
 	var errs []error
-	for _, id := range ids {
+	for id := range items {
 		if err := s.DeleteEnvInstance(id); err != nil {
 			errs = append(errs, err)
 		}

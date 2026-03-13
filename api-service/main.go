@@ -22,7 +22,11 @@ import (
 	"net/http"
 	"time"
 
+	appconfig "api-service/config"
+	"api-service/constants"
 	"api-service/controller"
+	"api-service/dal"
+	dalredis "api-service/dal/redis"
 	"api-service/middleware"
 	"api-service/service"
 
@@ -38,7 +42,7 @@ var (
 	redisAddr     string
 	redisPassword string
 	qps           int64
-	// New: token cache configuration
+	// Token cache configuration
 	tokenEnabled         bool
 	tokenCacheMaxEntries int
 	tokenCacheTTLMinutes int
@@ -46,6 +50,8 @@ var (
 	// Sandbox configuration
 	sandboxAPIKey string
 	sandboxAPIURL string
+	// Config center
+	useConfigCenter bool
 )
 
 func init() {
@@ -64,6 +70,7 @@ func init() {
 
 	pflag.StringVar(&sandboxAPIKey, "sandbox-api-key", "", "Sandbox API key (required when schedule-type=sandbox)")
 	pflag.StringVar(&sandboxAPIURL, "sandbox-api-url", "", "Sandbox API URL (optional, uses SDK default if empty)")
+	pflag.BoolVar(&useConfigCenter, "use-config-center", false, "Load configuration from config center instead of flags")
 }
 
 func healthChecker(c *gin.Context) {
@@ -91,14 +98,43 @@ func main() {
 		}
 	}()
 	mainRouter.Use(middleware.LoggingMiddleware(logger))
-	// Main route configuration
-	var redisClient *service.RedisClient = nil
-	if redisAddr != "" {
+
+	// Initialize config center if enabled
+	if useConfigCenter {
+		appconfig.Init(constants.ConfigGroup, constants.ConfigProject, constants.ConfigEnvNamespaces)
+		if err := dal.Init(); err != nil {
+			log.Fatalf("Failed to initialize dal: %v", err)
+		}
+	}
+
+	// Initialize Redis client: prefer config center, fall back to flags
+	var redisClient *service.RedisClient
+	if useConfigCenter && dalredis.Client != nil {
+		redisClient = service.NewRedisClient(dalredis.Client)
+	} else if redisAddr != "" {
 		redisClient = service.InitRedis(redisAddr, redisPassword)
 	}
-	// Create BackendClient, pass cache configuration
+
+	// Resolve sandbox config: prefer config center, fall back to flags
+	sbAPIKey := sandboxAPIKey
+	sbAPIURL := sandboxAPIURL
+	if useConfigCenter && appconfig.AppCf.SandboxConfig != nil {
+		if appconfig.AppCf.SandboxConfig.APIKey != "" {
+			sbAPIKey = appconfig.AppCf.SandboxConfig.APIKey
+		}
+		if appconfig.AppCf.SandboxConfig.APIURL != "" {
+			sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
+		}
+	}
+
+	// Resolve backend addr: prefer config center, fall back to flags
+	resolvedBackendAddr := backendAddr
+	if useConfigCenter && appconfig.AppCf.BackendConfig != nil && appconfig.AppCf.BackendConfig.Addr != "" {
+		resolvedBackendAddr = appconfig.AppCf.BackendConfig.Addr
+	}
+
 	ttl := time.Duration(tokenCacheTTLMinutes) * time.Minute
-	backendClient, err := service.NewBackendClient(backendAddr, tokenCacheMaxEntries, ttl)
+	backendClient, err := service.NewBackendClient(resolvedBackendAddr, tokenCacheMaxEntries, ttl)
 	if err != nil {
 		log.Fatalf("Failed to create backend client: %v", err)
 	}
@@ -117,10 +153,13 @@ func main() {
 	case "local":
 		scheduleClient = service.NewDockerEnvInstanceService()
 	case "sandbox":
-		//if sandboxAPIKey == "" {
-		//	log.Fatalf("sandbox-api-key is required when schedule-type=sandbox")
-		//}
-		sandboxSvc := service.NewSandboxEnvInstanceService("sb_pkey_5c01c82fb89599291f27b9516ff39caad754cd0d34d5ab3e9599f9402b549418", "https://space.shopee.io/apis/sts/sandbox/nonlive/sb")
+		var sandboxStore service.SandboxStore
+		if redisClient != nil {
+			sandboxStore = service.NewRedisSandboxStore(redisClient.Client())
+		} else {
+			sandboxStore = service.NewMemorySandboxStore()
+		}
+		sandboxSvc := service.NewSandboxEnvInstanceService(sbAPIKey, sbAPIURL, sandboxStore)
 		scheduleClient = sandboxSvc
 		sandboxRegistry = sandboxSvc.Registry
 	default:

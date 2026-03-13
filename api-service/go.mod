@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	envhub v0.0.0
 	git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.3.0
+	git.garena.com/shopee/platform/config-sdk-go v0.13.3
 	github.com/didip/tollbooth/v7 v7.0.2
 	github.com/docker/docker v24.0.7+incompatible
 	github.com/docker/go-connections v0.6.0
@@ -77,6 +78,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/zeebo/errs v1.3.0 // indirect
+	go.uber.org/atomic v1.9.0 // indirect
 	go.uber.org/multierr v1.10.0 // indirect
 	golang.org/x/arch v0.3.0 // indirect
 	golang.org/x/crypto v0.44.0 // indirect
@@ -85,6 +87,7 @@ require (
 	golang.org/x/text v0.31.0 // indirect
 	google.golang.org/genproto v0.0.0-20230223222841-637eb2293923 // indirect
 	google.golang.org/grpc v1.53.0 // indirect
+	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.3.0 // indirect
 	google.golang.org/protobuf v1.36.8 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect

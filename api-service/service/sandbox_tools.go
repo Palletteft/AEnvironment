@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/mark3labs/mcp-go/mcp"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -145,19 +147,23 @@ type sandboxEntry struct {
 }
 
 // SandboxRegistry manages sandbox instances for tool dispatching.
+// It uses a local in-memory cache and falls back to SandboxStore + Connect() for lazy recovery.
 type SandboxRegistry struct {
-	mu        sync.RWMutex
-	instances map[string]*sandboxEntry
+	mu               sync.RWMutex
+	instances        map[string]*sandboxEntry
+	store            SandboxStore
+	connectionConfig sandbox.ConnectionConfig
 }
 
-func NewSandboxRegistry() *SandboxRegistry {
+func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig) *SandboxRegistry {
 	return &SandboxRegistry{
-		instances: make(map[string]*sandboxEntry),
+		instances:        make(map[string]*sandboxEntry),
+		store:            store,
+		connectionConfig: connConfig,
 	}
 }
 
 func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string, tunnelHeaders map[string]string) {
-	// Override X-Sandbox-Port to MCP gateway port for MCP traffic routing
 	mcpHeaders := make(map[string]string, len(tunnelHeaders))
 	for k, v := range tunnelHeaders {
 		mcpHeaders[k] = v
@@ -180,41 +186,86 @@ func (r *SandboxRegistry) Unregister(sandboxID string) {
 	delete(r.instances, sandboxID)
 }
 
-func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {
+// lazyLoad attempts to recover a sandbox entry from the store via Connect().
+// Must be called WITHOUT holding any lock. Returns the entry or nil.
+func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
+	if r.store == nil {
+		return nil
+	}
+	info, err := r.store.Get(context.Background(), sandboxID)
+	if err != nil || info == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	sb, err := sandbox.Connect(ctx, sandboxID, 0, r.connectionConfig)
+	if err != nil {
+		log.Warnf("lazy connect to sandbox %s failed, cleaning store: %v", sandboxID, err)
+		_ = r.store.Delete(context.Background(), sandboxID)
+		return nil
+	}
+
+	capabilities := GetCapabilitiesForTemplate(info.Template)
+	mcpHeaders := make(map[string]string, len(info.TunnelHeaders))
+	for k, v := range info.TunnelHeaders {
+		mcpHeaders[k] = v
+	}
+	mcpHeaders["X-Sandbox-Port"] = fmt.Sprintf("%d", sandbox.McpPort)
+
+	entry := &sandboxEntry{
+		dispatcher:    NewSandboxToolDispatcher(sb),
+		builtinTools:  GenerateBuiltinTools(capabilities),
+		mcpURL:        info.McpURL,
+		tunnelHeaders: mcpHeaders,
+	}
+
+	r.mu.Lock()
+	if existing, ok := r.instances[sandboxID]; ok {
+		r.mu.Unlock()
+		return existing
+	}
+	r.instances[sandboxID] = entry
+	r.mu.Unlock()
+
+	log.Infof("lazy loaded sandbox %s from store (template=%s)", sandboxID, info.Template)
+	return entry
+}
+
+func (r *SandboxRegistry) getEntry(sandboxID string) *sandboxEntry {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if entry, ok := r.instances[sandboxID]; ok {
+	entry, ok := r.instances[sandboxID]
+	r.mu.RUnlock()
+	if ok {
+		return entry
+	}
+	return r.lazyLoad(sandboxID)
+}
+
+func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {
+	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.dispatcher
 	}
 	return nil
 }
 
-// GetBuiltinTools returns the pre-generated builtin tool definitions for a sandbox instance.
 func (r *SandboxRegistry) GetBuiltinTools(sandboxID string) []mcp.Tool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if entry, ok := r.instances[sandboxID]; ok {
+	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.builtinTools
 	}
 	return nil
 }
 
-// GetMcpURL returns the accessible MCP URL for a sandbox instance.
 func (r *SandboxRegistry) GetMcpURL(sandboxID string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if entry, ok := r.instances[sandboxID]; ok {
+	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.mcpURL
 	}
 	return ""
 }
 
-// GetTunnelHeaders returns the tunnel routing headers needed to proxy requests
-// to a sandbox instance (X-Access-Token, X-Sandbox-ID, X-Sandbox-Port).
 func (r *SandboxRegistry) GetTunnelHeaders(sandboxID string) map[string]string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if entry, ok := r.instances[sandboxID]; ok {
+	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.tunnelHeaders
 	}
 	return nil
