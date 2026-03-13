@@ -32,7 +32,13 @@ from rich.progress import (
 from rich.table import Table
 
 from cli.cmds.common import Config, pass_config
-from cli.extends.artifacts.artifacts_builder import ArtifactBuildContext, load_builder
+from cli.extends.artifacts.artifacts_builder import (
+    ArtifactBuildContext,
+    SANDBOX_PLATFORM,
+    SANDBOX_REGISTRY_HOST,
+    SANDBOX_REGISTRY_NAMESPACE,
+    load_builder,
+)
 from cli.utils.cli_config import get_config_manager
 
 
@@ -51,14 +57,15 @@ class BuildProgressTracker:
             console=self.console,
         )
 
-    def start_build(self, image_name: str, tag: str, platform: str) -> None:
+    def start_build(self, image_name: str, tag: str, platform: str, build_type: str = "local") -> None:
         """Start the build process with progress display."""
         self.console.print(
             Panel(
                 f"[bold green]Starting Docker Build[/bold green]\n"
                 f"Image: [cyan]{image_name}[/cyan]\n"
                 f"Tags: [yellow]{tag}[/yellow]\n"
-                f"Platform: [yellow]{platform}[/yellow]",
+                f"Platform: [yellow]{platform}[/yellow]\n"
+                f"Build Type: [magenta]{build_type}[/magenta]",
                 title="Build Information",
                 border_style="green",
             )
@@ -81,7 +88,7 @@ class BuildProgressTracker:
         prefix = styles.get(style, "[blue]ℹ[/blue]")
         self.console.print(f"{prefix} {message}")
 
-    def show_build_summary(self, image_name: str, tag: str, duration: float) -> None:
+    def show_build_summary(self, image_name: str, tag: str, duration: float, build_type: str = "local") -> None:
         """Display build summary."""
         table = Table(
             title="Build Summary", show_header=True, header_style="bold magenta"
@@ -91,6 +98,7 @@ class BuildProgressTracker:
 
         table.add_row("Image Name", image_name)
         table.add_row("Tags", tag)
+        table.add_row("Build Type", build_type)
         table.add_row("Duration", f"{duration:.2f}s")
         table.add_row("Status", "[bold green]SUCCESS[/bold green]")
 
@@ -157,6 +165,9 @@ def build(
     config_manager = get_config_manager()
     config_path = config_manager.config_path
     build_config = config_manager.get_build_config().copy()
+
+    # project config.json buildConfig.type takes precedence over cli_config
+    build_type = env_build_config.get("buildConfig", {}).get("type") or build_config.get("type", "local")
     docker_sock = build_config.get("build_args", {}).get("socket", "")
     docker_sock_path = docker_sock.removeprefix("unix://")
     docker_sock_idx = Path(docker_sock_path)
@@ -186,23 +197,33 @@ def build(
         raise click.Abort()
 
     registry_settings = build_config.get("registry", {})
-    if registry is None:
-        registry = registry_settings.get("host", "docker.io")
-    if not namespace:
-        namespace = registry_settings.get("namespace", "")
-    full_image = f"{image_name}:{image_tag}"
-    if namespace:
-        full_image = f"{namespace}/{full_image}"
-    if registry:
-        full_image = f"{registry}/{full_image}"
+    if build_type == "sandbox":
+        # sandbox registry is fixed in the builder; derive full_image from constants
+        full_image = f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{image_tag}"
+        if registry is None:
+            registry = SANDBOX_REGISTRY_HOST
+        if not namespace:
+            namespace = SANDBOX_REGISTRY_NAMESPACE
+        if not platform:
+            platform = SANDBOX_PLATFORM
+    else:
+        if registry is None:
+            registry = registry_settings.get("host", "docker.io")
+        if not namespace:
+            namespace = registry_settings.get("namespace", "")
+        full_image = f"{image_name}:{image_tag}"
+        if namespace:
+            full_image = f"{namespace}/{full_image}"
+        if registry:
+            full_image = f"{registry}/{full_image}"
 
-    user = registry_settings.get("username", "")
-    password = registry_settings.get("password", "")
-    if push:
-        if not user or not password:
-            warn_text = f"""Warning: Your provided username or password in config:{config_path} is invalid.
+        user = registry_settings.get("username", "")
+        password = registry_settings.get("password", "")
+        if push:
+            if not user or not password:
+                warn_text = f"""Warning: Your provided username or password in config:{config_path} is invalid.
              Push may fail due to authentication issues.!"""
-            console.print(warn_text, style="bold yellow")
+                console.print(warn_text, style="bold yellow")
 
     # Set dockerfile path: if specified use it, otherwise default to work-dir/Dockerfile
     if dockerfile:
@@ -228,7 +249,7 @@ def build(
     tracker.console = console
 
     # Display build information
-    tracker.start_build(image_name, image_tag, platform)
+    tracker.start_build(image_name, image_tag, platform, build_type)
 
     # Create progress display
     with Progress(
@@ -287,15 +308,16 @@ def build(
             console.print(
                 Panel(
                     f"[bold green]Build completed successfully![/bold green]\n"
-                    f"Image: [cyan]{image_name}[/cyan]\n"
+                    f"Image: [cyan]{full_image}[/cyan]\n"
                     f"Tags: [yellow]{image_tag}[/yellow]\n"
+                    f"Build Type: [magenta]{build_type}[/magenta]\n"
                     f"Duration: [magenta]{duration:.2f}s[/magenta]",
                     title="Build Complete",
                     border_style="green",
                 )
             )
 
-            tracker.show_build_summary(image_name, image_tag, duration)
+            tracker.show_build_summary(full_image, image_tag, duration, build_type)
 
         except Exception as e:
             console.print(

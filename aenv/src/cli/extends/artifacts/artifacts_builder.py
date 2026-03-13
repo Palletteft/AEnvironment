@@ -53,6 +53,47 @@ class ArtifactBuilder(ABC):
         pass
 
 
+def _extract_docker_error(exc: Exception) -> str:
+    """Extract a human-readable message from docker SDK exceptions.
+
+    Handles several cases:
+    - docker.errors.APIError: try .explanation, then response body, then str()
+    - KeyError('message'): docker SDK bug when server returns unexpected JSON
+    - Generic exceptions: fall back to str()
+    """
+    # KeyError('message') means docker SDK itself crashed parsing the response;
+    # retrieve the raw response body for the real error.
+    if isinstance(exc, KeyError) and exc.args == ("message",):
+        # Walk the cause chain to find the original HTTPError with the response
+        cause = exc.__context__
+        while cause is not None:
+            response = getattr(cause, "response", None)
+            if response is not None:
+                try:
+                    body = response.json()
+                    return body.get("message") or body.get("error") or response.text
+                except Exception:
+                    return response.text or str(cause)
+            cause = cause.__context__
+        return "Docker daemon returned an unexpected response (no message field)"
+
+    # APIError exposes .explanation which is the parsed server message
+    explanation = getattr(exc, "explanation", None)
+    if explanation:
+        return str(explanation)
+
+    # First constructor arg may be a dict with a "message" key
+    args = getattr(exc, "args", ())
+    if args:
+        first = args[0]
+        if isinstance(first, dict):
+            return first.get("message") or first.get("error") or str(first)
+        if isinstance(first, str) and first:
+            return first
+
+    return str(exc)
+
+
 class DockerArtifactBuilder(ArtifactBuilder):
     """Docker artifact builder for building and pushing Docker images."""
 
@@ -390,21 +431,296 @@ class DockerArtifactBuilder(ArtifactBuilder):
                     if "status" in log_data:
                         print(log_data["status"])
                     if "error" in log_data:
-                        raise docker.errors.APIError(log_data["error"])
+                        detail = log_data.get("errorDetail", {})
+                        msg = detail.get("message") or log_data["error"]
+                        raise RuntimeError(msg)
                     if "progress" in log_data and log_data.get("progress"):
                         print(f"{log_data.get('id', '')}: {log_data['progress']}")
 
                 print(f"Successfully pushed image: {full_image_name}")
 
             except Exception as e:
-                print(f"Unexpected error during push: {e}")
+                msg = _extract_docker_error(e)
+                print(f"Push failed: {msg}")
+                raise RuntimeError(msg) from e
+
+
+SANDBOX_PLATFORM = "linux/amd64"
+SANDBOX_REGISTRY_HOST = "harbor.shopeemobile.com"
+SANDBOX_REGISTRY_NAMESPACE = "ai-infra"
+
+
+class SandboxArtifactBuilder(ArtifactBuilder):
+    """Artifact builder for sandbox images.
+
+    Extends an official sandbox base image, builds for linux/amd64,
+    pushes to Harbor, and signs with Cosign.
+
+    Registry host and namespace are fixed to the internal sandbox Harbor
+    project and are not user-configurable. Only credentials (username /
+    password) are read from ``build_config.registry``.
+    """
+
+    REQUIRED_FINAL_USER = "USER user"
+    FORBIDDEN_DIRECTIVES = ("CMD", "ENTRYPOINT")
+
+    def __init__(self, config):
+        if docker is None:
+            raise ImportError("docker package is required but not installed")
+        if not config:
+            raise Exception("config is required for SandboxArtifactBuilder")
+        build_args = config.get("build_args", {})
+        sock_address = build_args.get("socket")
+        if not sock_address:
+            raise Exception("you must provide socket address by config")
+        self.docker_client = docker.DockerClient(base_url=sock_address)
+        self.config = config
+
+    def trigger(self, ctx: ArtifactBuildContext):
+        """Build, push, and cosign-sign a sandbox image.
+
+        Steps:
+        1. Validate Dockerfile compliance with sandbox rules.
+        2. Build with --platform linux/amd64.
+        3. Push to registry.
+        4. Sign with Cosign if cosign_key_path is configured.
+        """
+        self._validate_dockerfile(ctx)
+
+        dockerfile_path = self._get_dockerfile_path(ctx)
+        image_name = self._get_image_name(ctx)
+        tags = self._get_image_tags(ctx)
+
+        self._build_image(dockerfile_path, image_name, tags, ctx.work_dir, ctx.build_config)
+
+        # sandbox always pushes and signs regardless of push_required flag
+        digests = self._push_image(image_name, tags)
+        self._cosign_sign(digests)
+
+    def _validate_dockerfile(self, ctx: ArtifactBuildContext):
+        """Enforce sandbox Dockerfile rules before building."""
+        dockerfile = ctx.build_config.get("dockerfile", "./Dockerfile")
+        dockerfile_path = Path(ctx.work_dir) / dockerfile
+        if not dockerfile_path.exists():
+            raise FileNotFoundError(f"Dockerfile not found at: {dockerfile_path}")
+
+        content = dockerfile_path.read_text()
+        lines = [l.strip() for l in content.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+        # Must end with USER user
+        last_user_lines = [l for l in lines if l.upper().startswith("USER ")]
+        if not last_user_lines or last_user_lines[-1] != self.REQUIRED_FINAL_USER:
+            raise ValueError(
+                "Sandbox Dockerfile must end with 'USER user'. "
+                "See sandbox image rules."
+            )
+
+        # Must not override CMD or ENTRYPOINT
+        for directive in self.FORBIDDEN_DIRECTIVES:
+            if any(l.upper().startswith(directive) for l in lines):
+                raise ValueError(
+                    f"Sandbox Dockerfile must not contain '{directive}'. "
+                    "Do not override the base image entrypoint."
+                )
+
+    def _get_dockerfile_path(self, ctx: ArtifactBuildContext) -> str:
+        dockerfile = ctx.build_config.get("dockerfile", "./Dockerfile")
+        dockerfile_path = Path(ctx.work_dir) / dockerfile
+        if not dockerfile_path.exists():
+            raise FileNotFoundError(f"Dockerfile not found at: {dockerfile_path}")
+        return str(dockerfile_path)
+
+    def _get_image_name(self, ctx: ArtifactBuildContext) -> str:
+        if not ctx.image_name:
+            raise Exception("Image name not provided")
+        return f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{ctx.image_name}"
+
+    def _get_image_tags(self, ctx: ArtifactBuildContext) -> list[str]:
+        if ctx.image_tag:
+            return [ctx.image_tag]
+        return ["latest"]
+
+    def _build_image(
+        self,
+        dockerfile_path: str,
+        image_name: str,
+        tags: list[str],
+        build_context: str,
+        build_config: dict,
+    ):
+        """Build sandbox image locked to linux/amd64."""
+        if not build_context:
+            build_context = str(Path(dockerfile_path).parent)
+        dockerfile_name = Path(dockerfile_path).name
+
+        build_args = {}
+        for tag in tags:
+            full_image_name = f"{image_name}:{tag}"
+            print(f"Building sandbox image: {full_image_name} (platform={SANDBOX_PLATFORM})")
+
+            try:
+                response = self.docker_client.api.build(
+                    path=build_context,
+                    dockerfile=dockerfile_name,
+                    tag=full_image_name,
+                    platform=SANDBOX_PLATFORM,
+                    buildargs=build_args,
+                    rm=True,
+                    forcerm=True,
+                    decode=True,
+                )
+                for log_line in response:
+                    if not log_line:
+                        continue
+                    if "stream" in log_line:
+                        text = log_line["stream"].strip()
+                        if text:
+                            print(f"   {text}")
+                            sys.stdout.flush()
+                    elif "error" in log_line:
+                        error_msg = log_line["error"].strip()
+                        print(f"   Error: {error_msg}")
+                        sys.stdout.flush()
+                        raise docker.errors.BuildError(error_msg, [log_line])
+                    elif "errorDetail" in log_line:
+                        error_msg = log_line["errorDetail"].get("message", "Unknown error")
+                        print(f"   Error: {error_msg}")
+                        sys.stdout.flush()
+                        raise docker.errors.BuildError(error_msg, [log_line])
+
+                print(f"Successfully built sandbox image: {full_image_name}")
+
+            except docker.errors.BuildError as e:
+                print(f"Build failed: {e}")
+                raise
+            except docker.errors.APIError as e:
+                print(f"Docker API error: {e}")
                 raise
 
+    def _push_image(self, image_name: str, tags: list[str]) -> list[str]:
+        """Push sandbox image to Harbor registry.
 
-def load_builder():
+        Returns:
+            List of image references in ``name@sha256:digest`` format for signing.
+        """
+        registry_settings = self.config.get("registry", {})
+        auth_config = {
+            "username": registry_settings.get("username", ""),
+            "password": registry_settings.get("password", ""),
+        }
+        digest_refs = []
+        for tag in tags:
+            full_image_name = f"{image_name}:{tag}"
+            print(f"Pushing sandbox image: {full_image_name}")
+            digest = None
+            try:
+                push_logs = self.docker_client.images.push(
+                    repository=image_name,
+                    tag=tag,
+                    stream=True,
+                    decode=True,
+                    auth_config=auth_config,
+                )
+                for log_data in push_logs:
+                    if "status" in log_data:
+                        print(log_data["status"])
+                    if "error" in log_data:
+                        detail = log_data.get("errorDetail", {})
+                        msg = detail.get("message") or log_data["error"]
+                        raise RuntimeError(msg)
+                    # Capture digest from the aux payload Docker emits after push
+                    if "aux" in log_data and "Digest" in log_data["aux"]:
+                        digest = log_data["aux"]["Digest"]
+                print(f"Successfully pushed: {full_image_name}")
+            except Exception as e:
+                msg = _extract_docker_error(e)
+                print(f"Push failed: {msg}")
+                raise RuntimeError(msg) from e
+
+            if digest:
+                digest_refs.append(f"{image_name}@{digest}")
+            else:
+                # Fall back to tag-based reference when digest is unavailable
+                digest_refs.append(full_image_name)
+
+        return digest_refs
+
+    def _cosign_sign(self, image_refs: list[str]):
+        """Sign sandbox image with Cosign using digest-based references.
+
+        Uses the exact flag set required by the internal Harbor deployment:
+          --yes --new-bundle-format=false --use-signing-config=false
+          --tlog-upload=false --registry-referrers-mode=legacy -r
+
+        Streams cosign output in real time.
+        """
+        import os
+        import subprocess
+
+        cosign_key = self.config.get("cosign_key_path", "")
+        cosign_password = self.config.get("cosign_password", "")
+        if not cosign_key:
+            print("Warning: cosign_key_path not configured, skipping Cosign signing.")
+            return
+
+        key_path = Path(cosign_key).expanduser()
+        if not key_path.exists():
+            print(f"Warning: Cosign key not found at {key_path}, skipping signing.")
+            return
+
+        env = {**os.environ, "COSIGN_PASSWORD": cosign_password}
+        for ref in image_refs:
+            print(f"Signing sandbox image with Cosign: {ref}")
+            sys.stdout.flush()
+            proc = subprocess.Popen(
+                [
+                    "cosign", "sign",
+                    "--key", str(key_path),
+                    "--yes",
+                    "--new-bundle-format=false",
+                    "--use-signing-config=false",
+                    "--tlog-upload=false",
+                    "--registry-referrers-mode=legacy",
+                    "-r",
+                    ref,
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            for line in proc.stdout:
+                print(f"   {line}", end="")
+                sys.stdout.flush()
+            proc.wait()
+            if proc.returncode != 0:
+                raise RuntimeError(f"Cosign signing failed for {ref} (exit {proc.returncode})")
+            print(f"Successfully signed: {ref}")
+
+
+_BUILDER_REGISTRY: dict[str, type[ArtifactBuilder]] = {
+    "local": DockerArtifactBuilder,
+    "sandbox": SandboxArtifactBuilder,
+}
+
+
+def register_builder(build_type: str, builder_cls: type[ArtifactBuilder]) -> None:
+    """Register a custom builder class for a given build type.
+
+    Args:
+        build_type: The type string used in cli_config.json ``build_config.type``.
+        builder_cls: A subclass of ArtifactBuilder to instantiate for that type.
+    """
+    _BUILDER_REGISTRY[build_type] = builder_cls
+
+
+def load_builder() -> ArtifactBuilder:
     build_config = get_config_manager().get_build_config()
     build_type = build_config.get("type", "local")
-    if build_type == "local":
-        return DockerArtifactBuilder(build_config)
-    else:
-        raise ValueError(f"Unknown build type: {build_type}")
+    builder_cls = _BUILDER_REGISTRY.get(build_type)
+    if builder_cls is None:
+        raise ValueError(
+            f"Unknown build type: {build_type!r}. "
+            f"Available types: {sorted(_BUILDER_REGISTRY)}"
+        )
+    return builder_cls(build_config)

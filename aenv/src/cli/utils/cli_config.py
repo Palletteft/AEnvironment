@@ -60,7 +60,7 @@ class CLIConfig:
             }
         if self.storage_config is None:
             self.storage_config = {
-                "type": "local",
+                "type": "aenv_hub",
                 "custom": {"prefix": "~/.aenv/envs"},
             }
         if self.logging_config is None:
