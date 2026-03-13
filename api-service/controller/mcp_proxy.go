@@ -224,7 +224,9 @@ func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqB
 	return true
 }
 
-// handleSandboxToolCall dispatches sandbox_ prefixed tools directly to the SDK.
+// handleSandboxToolCall dispatches sandbox_ prefixed tools via the SDK.
+// Non-builtin tools return a "tool not found" error since the sandbox MCP gateway
+// may not have custom servers registered.
 func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage, params json.RawMessage) bool {
 	var callParams struct {
 		Name      string                 `json:"name"`
@@ -235,7 +237,13 @@ func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage
 	}
 
 	if !service.IsSandboxBuiltinTool(callParams.Name) {
-		return false
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "tool not found: " + callParams.Name},
+			},
+			"isError": true,
+		})
+		return true
 	}
 
 	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
