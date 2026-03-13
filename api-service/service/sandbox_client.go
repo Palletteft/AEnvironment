@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,9 +102,16 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	s.mu.Unlock()
 
 	mcpURL := sb.GetMcpURL()
-	capabilities := GetCapabilitiesForTemplate(template)
+	// SDK bug workaround: GetMcpURL() produces "https://https://host/mcp" when
+	// mcpGatewayClient is nil, because GetPublicHost() already includes the scheme.
+	if idx := strings.Index(mcpURL, "://"); idx >= 0 {
+		rest := mcpURL[idx+3:]
+		if strings.HasPrefix(rest, "https://") || strings.HasPrefix(rest, "http://") {
+			mcpURL = rest
+		}
+	}
 
-	// NewSandbox returns the concrete *sandbox type which has GetSandboxHeaders()
+	capabilities := GetCapabilitiesForTemplate(template)
 	tunnelHeaders := sb.GetSandboxHeaders()
 	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders)
 
