@@ -114,9 +114,13 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	}
 }
 
-// tryHandleSandboxMCPRequest peeks at the JSON-RPC body to intercept:
-//   - tools/list: proxy to instance, then merge sandbox builtin tools into the response
-//   - tools/call: handle sandbox_ prefixed tools directly via the dispatcher
+// tryHandleSandboxMCPRequest peeks at the JSON-RPC body to handle MCP protocol
+// for sandbox instances at the gateway level:
+//   - initialize: return server capabilities directly
+//   - notifications/initialized: acknowledge
+//   - tools/list: return builtin tools (merged with custom tools if available)
+//   - tools/call: dispatch sandbox_ tools via SDK, proxy others
+//   - ping: respond with empty result
 func (g *MCPGateway) tryHandleSandboxMCPRequest(c *gin.Context, proxyURL string) bool {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -135,13 +139,36 @@ func (g *MCPGateway) tryHandleSandboxMCPRequest(c *gin.Context, proxyURL string)
 	}
 
 	switch rpcReq.Method {
+	case "initialize":
+		return g.handleSandboxInitialize(c, rpcReq.ID)
+	case "notifications/initialized":
+		c.Status(http.StatusOK)
+		return true
 	case "tools/list":
 		return g.handleSandboxToolList(c, proxyURL, body, rpcReq.ID)
 	case "tools/call":
 		return g.handleSandboxToolCall(c, rpcReq.ID, rpcReq.Params)
+	case "ping":
+		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{})
+		return true
 	default:
 		return false
 	}
+}
+
+// handleSandboxInitialize returns MCP server capabilities directly without proxying.
+func (g *MCPGateway) handleSandboxInitialize(c *gin.Context, rpcID json.RawMessage) bool {
+	g.respondJSONRPC(c, rpcID, map[string]interface{}{
+		"protocolVersion": "2025-03-26",
+		"capabilities": map[string]interface{}{
+			"tools": map[string]interface{}{},
+		},
+		"serverInfo": map[string]interface{}{
+			"name":    "aenv-sandbox-gateway",
+			"version": "1.0.0",
+		},
+	})
+	return true
 }
 
 // handleSandboxToolList proxies tools/list to the instance, then merges sandbox builtin tools.
