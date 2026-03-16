@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS env_environment (
     name VARCHAR(256) NOT NULL COMMENT '环境名称',
     version VARCHAR(64) NOT NULL COMMENT '环境语义版本',
     deploy_type VARCHAR(64) NOT NULL DEFAULT 'docker' COMMENT '部署类型，例如 docker / k8s / firecracker / local',
+    backend VARCHAR(32) NOT NULL DEFAULT 'sandbox' COMMENT '后端容器类型: sandbox / k8s / standard / faas / local',
     owner VARCHAR(64) NOT NULL DEFAULT '' COMMENT '环境所有者',
 
     -- Metadata

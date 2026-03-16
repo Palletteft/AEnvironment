@@ -4,6 +4,7 @@ type ApplicationConfig struct {
 	RedisConfig    *RedisConfig    `json:"redis"`
 	SandboxConfig  *SandboxConfig  `json:"sandbox"`
 	BackendConfig  *BackendConfig  `json:"backend,omitempty"`
+	ScheduleConfig *ScheduleConfig `json:"schedule,omitempty"`
 }
 
 type RedisConfig struct {
@@ -18,5 +19,9 @@ type SandboxConfig struct {
 }
 
 type BackendConfig struct {
+	Addr string `json:"addr"`
+}
+
+type ScheduleConfig struct {
 	Addr string `json:"addr"`
 }

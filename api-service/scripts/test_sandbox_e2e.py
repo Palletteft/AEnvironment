@@ -3,8 +3,8 @@
 E2E test for sandbox mode: create instance → list_tools → call sandbox_execute_command → delete instance.
 
 Usage:
-    # 1. Start api-service in sandbox mode:
-    #    ./api-service --schedule-type=sandbox --sandbox-api-key=YOUR_KEY --backend-addr=YOUR_ENVHUB_URL
+    # 1. Start api-service:
+    #    ./api-service
     #
     # 2. Make sure envhub has a "hello-python" env registered with:
     #    - BuildConfig.sandbox_template = "base"

@@ -56,10 +56,15 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 		return nil, err
 	}
 
+	backend := env.Backend
+	if backend == "" {
+		backend = "sandbox"
+	}
 	entity := &dao.EnvEnvironment{
 		Name:            name,
 		Version:         version,
 		DeployType:      env.DeployType,
+		Backend:         backend,
 		Owner:           env.Owner,
 		Status:          models.EnvStatusNameByStatus(env.Status),
 		ResourceVersion: resourceVersion,
@@ -122,11 +127,16 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 // entityToEnv converts dal.EnvEnvironment to models.Env
 func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 	key := fmt.Sprintf("%s-%s", entity.Name, entity.Version)
+	backend := entity.Backend
+	if backend == "" {
+		backend = "sandbox"
+	}
 	env := &models.Env{
 		ID:         key,
 		Name:       entity.Name,
 		Version:    entity.Version,
 		DeployType: entity.DeployType,
+		Backend:    backend,
 		Owner:      entity.Owner,
 		Status:     models.EnvStatusByName(entity.Status),
 		CreatedAt:  entity.CreatedAt,
@@ -232,6 +242,7 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 		Where("name = ? AND version = ? AND resource_version = ?", name, version, resourceVersion).
 		Updates(map[string]interface{}{
 			"deploy_type":      entity.DeployType,
+			"backend":          entity.Backend,
 			"owner":            entity.Owner,
 			"description":      entity.Description,
 			"code_url":         entity.CodeURL,

@@ -15,13 +15,13 @@ import (
 // ToolsDiscoveryService creates a temporary env instance, calls MCP list_tools,
 // updates envhub with the discovered tools, then cleans up the instance.
 type ToolsDiscoveryService struct {
-	instanceService EnvInstanceService
+	serviceRegistry *EnvInstanceServiceRegistry
 	backendClient   *BackendClient
 }
 
-func NewToolsDiscoveryService(instanceService EnvInstanceService, backendClient *BackendClient) *ToolsDiscoveryService {
+func NewToolsDiscoveryService(serviceRegistry *EnvInstanceServiceRegistry, backendClient *BackendClient) *ToolsDiscoveryService {
 	return &ToolsDiscoveryService{
-		instanceService: instanceService,
+		serviceRegistry: serviceRegistry,
 		backendClient:   backendClient,
 	}
 }
@@ -35,8 +35,14 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	log.Infof("tools discovery [%s]: creating temp instance", envKey)
-	instance, err := s.instanceService.CreateEnvInstance(env)
+	instanceService, err := s.serviceRegistry.Get(env.Backend)
+	if err != nil {
+		log.Warnf("tools discovery [%s]: unsupported backend %q: %v", envKey, env.Backend, err)
+		return
+	}
+
+	log.Infof("tools discovery [%s]: creating temp instance (backend=%s)", envKey, env.Backend)
+	instance, err := instanceService.CreateEnvInstance(env)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to create instance: %v", envKey, err)
 		return
@@ -45,7 +51,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 
 	defer func() {
 		log.Infof("tools discovery [%s]: deleting temp instance %s", envKey, instance.ID)
-		if delErr := s.instanceService.DeleteEnvInstance(instance.ID); delErr != nil {
+		if delErr := instanceService.DeleteEnvInstance(instance.ID); delErr != nil {
 			log.Warnf("tools discovery [%s]: failed to delete instance %s: %v", envKey, instance.ID, delErr)
 		} else {
 			log.Infof("tools discovery [%s]: instance %s deleted", envKey, instance.ID)

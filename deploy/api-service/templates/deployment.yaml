@@ -35,12 +35,6 @@ spec:
           image: {{ .Values.image }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args:
-            - --backend-addr
-            - {{ include "api-service.backendAddr" . }}
-            - --schedule-addr
-            - {{ include "api-service.scheduleAddr" . }}
-            - --schedule-type
-            - {{ include "api-service.scheduleType" . }}
             - --qps
             - {{ include "api-service.qps" . | quote }}
             - --cleanup-interval
