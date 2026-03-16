@@ -277,7 +277,7 @@ def build(
 
         try:
             # Initialize Docker builder
-            builder = load_builder()
+            builder = load_builder(build_type)
 
             # Stage 1: Load build configuration
             task, stage = tasks[0]

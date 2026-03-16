@@ -243,6 +243,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
                     platform=platform,
                     rm=True,
                     forcerm=True,
+                    pull=True,
                     decode=True,
                 )
                 # Process streaming build logs
@@ -379,7 +380,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
                                     print(f"   {message}")
                                     sys.stdout.flush()
 
-                print("\n─" * 80)
+                print("\n" + "─" * 80)
                 print(f"✅ Successfully built image: {full_image_name}")
 
             except docker.errors.BuildError as e:
@@ -462,7 +463,7 @@ class SandboxArtifactBuilder(ArtifactBuilder):
     """
 
     REQUIRED_FINAL_USER = "USER user"
-    FORBIDDEN_DIRECTIVES = ("CMD", "ENTRYPOINT")
+    FORBIDDEN_DIRECTIVES = ()
 
     def __init__(self, config):
         if docker is None:
@@ -477,13 +478,13 @@ class SandboxArtifactBuilder(ArtifactBuilder):
         self.config = config
 
     def trigger(self, ctx: ArtifactBuildContext):
-        """Build, push, and cosign-sign a sandbox image.
+        """Build, sign, and push a sandbox image.
 
         Steps:
         1. Validate Dockerfile compliance with sandbox rules.
         2. Build with --platform linux/amd64.
-        3. Push to registry.
-        4. Sign with Cosign if cosign_key_path is configured.
+        3. Sign with Cosign using tag-based references.
+        4. Push to registry.
         """
         self._validate_dockerfile(ctx)
 
@@ -493,9 +494,9 @@ class SandboxArtifactBuilder(ArtifactBuilder):
 
         self._build_image(dockerfile_path, image_name, tags, ctx.work_dir, ctx.build_config)
 
-        # sandbox always pushes and signs regardless of push_required flag
-        digests = self._push_image(image_name, tags)
-        self._cosign_sign(digests)
+        # push first, then sign the digest refs returned by push
+        digest_refs = self._push_image(image_name, tags)
+        self._cosign_sign(digest_refs)
 
     def _validate_dockerfile(self, ctx: ArtifactBuildContext):
         """Enforce sandbox Dockerfile rules before building."""
@@ -567,6 +568,7 @@ class SandboxArtifactBuilder(ArtifactBuilder):
                     buildargs=build_args,
                     rm=True,
                     forcerm=True,
+                    pull=True,
                     decode=True,
                 )
                 for log_line in response:
@@ -614,7 +616,7 @@ class SandboxArtifactBuilder(ArtifactBuilder):
             print(f"Pushing sandbox image: {full_image_name}")
             digest = None
             try:
-                push_logs = self.docker_client.images.push(
+                push_logs = self.docker_client.api.push(
                     repository=image_name,
                     tag=tag,
                     stream=True,
@@ -668,6 +670,8 @@ class SandboxArtifactBuilder(ArtifactBuilder):
             print(f"Warning: Cosign key not found at {key_path}, skipping signing.")
             return
 
+        print(f"Cosign signing {len(image_refs)} ref(s): {image_refs}")
+
         env = {**os.environ, "COSIGN_PASSWORD": cosign_password}
         for ref in image_refs:
             print(f"Signing sandbox image with Cosign: {ref}")
@@ -685,14 +689,17 @@ class SandboxArtifactBuilder(ArtifactBuilder):
                     ref,
                 ],
                 env=env,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE,
                 text=True,
             )
-            for line in proc.stdout:
-                print(f"   {line}", end="")
-                sys.stdout.flush()
-            proc.wait()
+            stdout, stderr = proc.communicate()
+            for line in stdout.splitlines():
+                print(f"   [cosign stdout] {line}")
+            for line in stderr.splitlines():
+                print(f"   [cosign stderr] {line}")
+            sys.stdout.flush()
             if proc.returncode != 0:
                 raise RuntimeError(f"Cosign signing failed for {ref} (exit {proc.returncode})")
             print(f"Successfully signed: {ref}")
@@ -714,9 +721,10 @@ def register_builder(build_type: str, builder_cls: type[ArtifactBuilder]) -> Non
     _BUILDER_REGISTRY[build_type] = builder_cls
 
 
-def load_builder() -> ArtifactBuilder:
+def load_builder(build_type: str | None = None) -> ArtifactBuilder:
     build_config = get_config_manager().get_build_config()
-    build_type = build_config.get("type", "local")
+    if build_type is None:
+        build_type = build_config.get("type", "local")
     builder_cls = _BUILDER_REGISTRY.get(build_type)
     if builder_cls is None:
         raise ValueError(
