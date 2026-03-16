@@ -131,6 +131,7 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 	var req struct {
 		Name         string                 `json:"name"`
 		Version      string                 `json:"version"`
+		Backend      string                 `json:"backend"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
 		TestConfig   map[string]interface{} `json:"testConfig"`
@@ -167,6 +168,9 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 
 	// Create environment object
 	env := models.NewEnv(key, req.Name, "", req.Version, req.CodeUrl)
+	if req.Backend != "" {
+		env.Backend = req.Backend
+	}
 	env.Tags = req.Tags
 	env.BuildConfig = req.BuildConfig
 	env.TestConfig = req.TestConfig
@@ -224,6 +228,7 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	var req struct {
 		Name         string                 `json:"name"`
 		Version      string                 `json:"version"`
+		Backend      string                 `json:"backend"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
 		TestConfig   map[string]interface{} `json:"testConfig"`
@@ -239,6 +244,9 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		return
 	}
 
+	if req.Backend != "" {
+		env.Backend = req.Backend
+	}
 	if req.Tags != nil {
 		env.Tags = req.Tags
 	}

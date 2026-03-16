@@ -24,7 +24,7 @@ import (
 )
 
 type AEnvCleanManager struct {
-	envInstanceService EnvInstanceService
+	serviceRegistry *EnvInstanceServiceRegistry
 
 	interval time.Duration
 	ctx      context.Context
@@ -35,20 +35,18 @@ type AEnvCleanManager struct {
 	incrementCleanupFailure func()
 }
 
-func NewAEnvCleanManager(envInstanceService EnvInstanceService, duration time.Duration) *AEnvCleanManager {
+func NewAEnvCleanManager(serviceRegistry *EnvInstanceServiceRegistry, duration time.Duration) *AEnvCleanManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	AEnvCleanManager := &AEnvCleanManager{
-		envInstanceService: envInstanceService,
+	return &AEnvCleanManager{
+		serviceRegistry: serviceRegistry,
 
 		interval: duration,
 		ctx:      ctx,
 		cancel:   cancel,
 
-		// Default metrics functions
 		incrementCleanupSuccess: func() {},
 		incrementCleanupFailure: func() {},
 	}
-	return AEnvCleanManager
 }
 
 // WithMetrics sets the metrics functions for the clean manager
@@ -80,47 +78,37 @@ func (cm *AEnvCleanManager) Start() {
 	}()
 }
 
-// performCleanup performs the actual cleanup task by checking TTL expiration
+// performCleanup performs the actual cleanup task by checking TTL expiration across all backends.
 func (cm *AEnvCleanManager) performCleanup() {
 	log.Println("Starting TTL-based cleanup task...")
 
-	// Get all environment instances
-	envInstances, err := cm.envInstanceService.ListEnvInstances("")
-	if err != nil {
-		log.Printf("Failed to list environment instances: %v", err)
-		return
-	}
-
-	if len(envInstances) == 0 {
-		log.Println("No environment instances found")
-		return
-	}
-
-	var deletedCount int
-
-	// Check each instance for TTL expiration
-	for _, instance := range envInstances {
-		// Skip already terminated instances
-		if instance.Status == "Terminated" {
+	var totalDeleted int
+	for backendName, svc := range cm.serviceRegistry.All() {
+		envInstances, err := svc.ListEnvInstances("")
+		if err != nil {
+			log.Printf("Failed to list instances for backend %s: %v", backendName, err)
 			continue
 		}
 
-		// Check if TTL is set and has expired
-		if cm.isExpired(instance) {
-			log.Printf("Instance %s has expired (TTL: %s), deleting...", instance.ID, instance.TTL)
-			err := cm.envInstanceService.DeleteEnvInstance(instance.ID)
-			if err != nil {
-				log.Printf("Failed to delete expired instance %s: %v", instance.ID, err)
-				cm.incrementCleanupFailure()
+		for _, instance := range envInstances {
+			if instance.Status == "Terminated" {
 				continue
 			}
-			deletedCount++
-			cm.incrementCleanupSuccess()
-			log.Printf("Successfully deleted expired instance %s", instance.ID)
+			if cm.isExpired(instance) {
+				log.Printf("Instance %s (backend=%s) has expired (TTL: %s), deleting...", instance.ID, backendName, instance.TTL)
+				if err := svc.DeleteEnvInstance(instance.ID); err != nil {
+					log.Printf("Failed to delete expired instance %s: %v", instance.ID, err)
+					cm.incrementCleanupFailure()
+					continue
+				}
+				totalDeleted++
+				cm.incrementCleanupSuccess()
+				log.Printf("Successfully deleted expired instance %s", instance.ID)
+			}
 		}
 	}
 
-	log.Printf("TTL-based cleanup task completed. Deleted %d expired instances", deletedCount)
+	log.Printf("TTL-based cleanup task completed. Deleted %d expired instances", totalDeleted)
 }
 
 // isExpired checks if an environment instance has expired based on its TTL and creation time

@@ -66,6 +66,12 @@ func (m *MockEnvInstanceService) Cleanup() error {
 	return nil
 }
 
+func newTestRegistry(svc EnvInstanceService) *EnvInstanceServiceRegistry {
+	r := NewEnvInstanceServiceRegistry()
+	r.Register("sandbox", svc)
+	return r
+}
+
 // TestPerformCleanupNoInstances tests cleanup when there are no env instances
 func TestPerformCleanupNoInstances(t *testing.T) {
 	// Create mock service that returns empty list
@@ -76,7 +82,7 @@ func TestPerformCleanupNoInstances(t *testing.T) {
 	}
 
 	// Create clean manager with mock service
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Perform cleanup
 	manager.performCleanup()
@@ -121,7 +127,7 @@ func TestPerformCleanupWithExpiredInstances(t *testing.T) {
 	}
 
 	// Create clean manager with mock service
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Perform cleanup
 	manager.performCleanup()
@@ -156,7 +162,7 @@ func TestPerformCleanupWithDeleteError(t *testing.T) {
 	}
 
 	// Create clean manager with mock service
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Perform cleanup
 	manager.performCleanup()
@@ -174,7 +180,7 @@ func TestPerformCleanupWithListError(t *testing.T) {
 	}
 
 	// Create clean manager with mock service
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Perform cleanup
 	manager.performCleanup()
@@ -200,7 +206,7 @@ func TestIsExpiredWithDateTimeFormat(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Test expired instance
 	if !manager.isExpired(expiredInstance) {
@@ -231,7 +237,7 @@ func TestIsExpiredWithRFC3339Format(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Test expired instance
 	if !manager.isExpired(expiredInstance) {
@@ -255,7 +261,7 @@ func TestIsExpiredWithInvalidTimeFormat(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Should return false for invalid time format
 	if manager.isExpired(invalidInstance) {
@@ -274,7 +280,7 @@ func TestIsExpiredWithInvalidTTLFormat(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Should return false for invalid TTL format
 	if manager.isExpired(invalidInstance) {
@@ -293,7 +299,7 @@ func TestIsExpiredWithEmptyTTL(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	// Should return false for empty TTL
 	if manager.isExpired(emptyTTLInstance) {
@@ -336,7 +342,7 @@ func TestIsExpiredWithVariousTTLDurations(t *testing.T) {
 	}
 
 	mockService := &MockEnvInstanceService{}
-	manager := NewAEnvCleanManager(mockService, time.Minute)
+	manager := NewAEnvCleanManager(newTestRegistry(mockService), time.Minute)
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

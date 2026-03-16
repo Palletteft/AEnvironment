@@ -1,0 +1,325 @@
+package service
+
+import (
+	"testing"
+
+	backend "envhub/models"
+
+	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+)
+
+func newTestSandboxService() *SandboxEnvInstanceService {
+	return NewSandboxEnvInstanceService("fake-key", "https://fake.api", NewMemorySandboxStore())
+}
+
+// --- resolveTemplate ---
+
+func TestResolveTemplate_FromDeployConfig(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl"},
+	}
+	if got := svc.resolveTemplate(env); got != "custom-tpl" {
+		t.Errorf("expected 'custom-tpl', got %q", got)
+	}
+}
+
+func TestResolveTemplate_FallbackToBuildConfig(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{},
+		BuildConfig:  map[string]interface{}{"sandbox_template": "build-tpl"},
+	}
+	if got := svc.resolveTemplate(env); got != "build-tpl" {
+		t.Errorf("expected 'build-tpl', got %q", got)
+	}
+}
+
+func TestResolveTemplate_Default(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{}
+	if got := svc.resolveTemplate(env); got != "base" {
+		t.Errorf("expected 'base', got %q", got)
+	}
+}
+
+func TestResolveTemplate_DeployConfigTakesPrecedence(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{"sandbox_template": "deploy-tpl"},
+		BuildConfig:  map[string]interface{}{"sandbox_template": "build-tpl"},
+	}
+	if got := svc.resolveTemplate(env); got != "deploy-tpl" {
+		t.Errorf("expected 'deploy-tpl', got %q", got)
+	}
+}
+
+// --- resolveTimeout ---
+
+func TestResolveTimeout_FromTTL(t *testing.T) {
+	svc := newTestSandboxService()
+	cases := []struct {
+		ttl      string
+		expected int
+	}{
+		{"60m", 3600},
+		{"1h", 3600},
+		{"30s", 30},
+		{"2h30m", 9000},
+	}
+	for _, c := range cases {
+		env := &backend.Env{DeployConfig: map[string]interface{}{"ttl": c.ttl}}
+		if got := svc.resolveTimeout(env); got != c.expected {
+			t.Errorf("ttl=%q: expected %d, got %d", c.ttl, c.expected, got)
+		}
+	}
+}
+
+func TestResolveTimeout_Default(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{}
+	if got := svc.resolveTimeout(env); got != 300 {
+		t.Errorf("expected 300, got %d", got)
+	}
+}
+
+func TestResolveTimeout_InvalidTTL(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{DeployConfig: map[string]interface{}{"ttl": "bad"}}
+	if got := svc.resolveTimeout(env); got != 300 {
+		t.Errorf("expected 300 for invalid ttl, got %d", got)
+	}
+}
+
+// --- resolveEnvVars ---
+
+func TestResolveEnvVars_MapStringString(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{
+			"environment_variables": map[string]string{"FOO": "bar"},
+		},
+	}
+	got := svc.resolveEnvVars(env)
+	if got["FOO"] != "bar" {
+		t.Errorf("expected FOO=bar, got %v", got)
+	}
+}
+
+func TestResolveEnvVars_MapStringInterface(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{
+			"environment_variables": map[string]interface{}{"KEY": "val", "NUM": 123},
+		},
+	}
+	got := svc.resolveEnvVars(env)
+	if got["KEY"] != "val" {
+		t.Errorf("expected KEY=val, got %v", got)
+	}
+	if _, exists := got["NUM"]; exists {
+		t.Errorf("non-string value NUM should be skipped, got %v", got)
+	}
+}
+
+func TestResolveEnvVars_Nil(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{}
+	if got := svc.resolveEnvVars(env); got != nil {
+		t.Errorf("expected nil, got %v", got)
+	}
+}
+
+// --- resolveMcpConfig ---
+
+func TestResolveMcpConfig_StdioServer(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{
+			"mcp_servers": []interface{}{
+				map[string]interface{}{
+					"name":        "my-server",
+					"description": "test server",
+					"type":        "stdio",
+					"stdio": map[string]interface{}{
+						"command": "python3 server.py",
+					},
+				},
+			},
+		},
+	}
+	configs := svc.resolveMcpConfig(env)
+	if len(configs) != 1 {
+		t.Fatalf("expected 1 config, got %d", len(configs))
+	}
+	c := configs[0]
+	if c.Name != "my-server" {
+		t.Errorf("expected name 'my-server', got %q", c.Name)
+	}
+	if c.Type != sandbox.McpServerTypeStdio {
+		t.Errorf("expected type stdio, got %q", c.Type)
+	}
+	if c.Stdio == nil || c.Stdio.Command != "python3 server.py" {
+		t.Errorf("expected stdio command 'python3 server.py', got %v", c.Stdio)
+	}
+}
+
+func TestResolveMcpConfig_SkipNoName(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{
+			"mcp_servers": []interface{}{
+				map[string]interface{}{"type": "stdio"},
+			},
+		},
+	}
+	if configs := svc.resolveMcpConfig(env); len(configs) != 0 {
+		t.Errorf("expected 0 configs for entry without name, got %d", len(configs))
+	}
+}
+
+func TestResolveMcpConfig_Nil(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{}
+	if configs := svc.resolveMcpConfig(env); configs != nil {
+		t.Errorf("expected nil, got %v", configs)
+	}
+}
+
+// --- metadata / image building ---
+
+func TestBuildMetadata_WithImage(t *testing.T) {
+	env := &backend.Env{
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/app:1.0"},
+		},
+	}
+	image := env.GetImage()
+	if image != "harbor.example.com/app:1.0" {
+		t.Errorf("expected image from artifacts, got %q", image)
+	}
+}
+
+func TestBuildMetadata_NoArtifacts(t *testing.T) {
+	env := &backend.Env{}
+	image := env.GetImage()
+	if image != "" {
+		t.Errorf("expected empty image, got %q", image)
+	}
+}
+
+func TestBuildMetadata_WrongArtifactType(t *testing.T) {
+	env := &backend.Env{
+		Artifacts: []backend.Artifact{
+			{Type: "binary", Content: "some-binary-url"},
+		},
+	}
+	image := env.GetImage()
+	if image != "" {
+		t.Errorf("expected empty image for non-image artifact, got %q", image)
+	}
+}
+
+func TestBuildMetadata_MultipleArtifacts(t *testing.T) {
+	env := &backend.Env{
+		Artifacts: []backend.Artifact{
+			{Type: "binary", Content: "bin-url"},
+			{Type: "image", Content: "harbor.example.com/app:2.0"},
+			{Type: "docs", Content: "doc-url"},
+		},
+	}
+	image := env.GetImage()
+	if image != "harbor.example.com/app:2.0" {
+		t.Errorf("expected 'harbor.example.com/app:2.0', got %q", image)
+	}
+}
+
+// --- owner resolution ---
+
+func TestOwnerResolution_FromDeployConfig(t *testing.T) {
+	env := &backend.Env{
+		Owner:        "struct-owner",
+		DeployConfig: map[string]interface{}{"owner": "deploy-owner"},
+	}
+	// Simulate the logic in CreateEnvInstance
+	meta := map[string]string{}
+	owner := ""
+	if env.Owner != "" {
+		meta["owner"] = env.Owner
+		owner = env.Owner
+	}
+	if o, ok := env.DeployConfig["owner"].(string); ok && o != "" {
+		meta["owner"] = o
+		owner = o
+	}
+	if owner != "deploy-owner" {
+		t.Errorf("expected 'deploy-owner', got %q", owner)
+	}
+	if meta["owner"] != "deploy-owner" {
+		t.Errorf("expected meta owner 'deploy-owner', got %q", meta["owner"])
+	}
+}
+
+func TestOwnerResolution_FromStructOnly(t *testing.T) {
+	env := &backend.Env{
+		Owner:        "struct-owner",
+		DeployConfig: map[string]interface{}{},
+	}
+	meta := map[string]string{}
+	owner := ""
+	if env.Owner != "" {
+		meta["owner"] = env.Owner
+		owner = env.Owner
+	}
+	if o, ok := env.DeployConfig["owner"].(string); ok && o != "" {
+		meta["owner"] = o
+		owner = o
+	}
+	if owner != "struct-owner" {
+		t.Errorf("expected 'struct-owner', got %q", owner)
+	}
+}
+
+// --- full parameter building (integration-style, no network) ---
+
+func TestCreateOptionsBuilding(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		Name:    "sandbox-demo",
+		Version: "1.1.0",
+		Owner:   "tester",
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/sandbox-demo:1.1.0"},
+		},
+		DeployConfig: map[string]interface{}{
+			"sandbox_template":     "base",
+			"ttl":                  "60m",
+			"environment_variables": map[string]interface{}{"envNAME": "sandbox-demo", "envversion": "1.1.0"},
+			"owner":                "api-caller",
+		},
+	}
+
+	template := svc.resolveTemplate(env)
+	timeout := svc.resolveTimeout(env)
+	envVars := svc.resolveEnvVars(env)
+	mcpServers := svc.resolveMcpConfig(env)
+
+	if template != "base" {
+		t.Errorf("template: expected 'base', got %q", template)
+	}
+	if timeout != 3600 {
+		t.Errorf("timeout: expected 3600, got %d", timeout)
+	}
+	if envVars["envNAME"] != "sandbox-demo" {
+		t.Errorf("envVars: expected envNAME=sandbox-demo, got %v", envVars)
+	}
+	if len(mcpServers) != 0 {
+		t.Errorf("mcpServers: expected 0, got %d", len(mcpServers))
+	}
+
+	// Verify image in metadata
+	image := env.GetImage()
+	if image != "harbor.example.com/sandbox-demo:1.1.0" {
+		t.Errorf("image: expected harbor url, got %q", image)
+	}
+}

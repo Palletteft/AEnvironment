@@ -15,6 +15,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
+
 // SandboxEnvInstanceService implements EnvInstanceService using the sandbox SDK.
 type SandboxEnvInstanceService struct {
 	connectionConfig sandbox.ConnectionConfig
@@ -51,9 +53,9 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	timeout := s.resolveTimeout(req)
 	envVars := s.resolveEnvVars(req)
 
-	meta := map[string]string{
-		"env_name":    req.Name,
-		"env_version": req.Version,
+	meta := map[string]string{}
+	if image := req.GetImage(); image != "" {
+		meta[sandboxMetaKeyImage] = image
 	}
 	owner := ""
 	if req.Owner != "" {
@@ -77,6 +79,9 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	if len(mcpServers) > 0 {
 		opts.Mcp = mcpServers
 	}
+
+	log.Infof("sandbox create request: template=%s timeout=%d image=%s envVars=%v metadata=%v mcpServers=%d",
+		opts.Template, opts.Timeout, meta[sandboxMetaKeyImage], opts.EnvVars, opts.Metadata, len(opts.Mcp))
 
 	sb, err := sandbox.NewSandbox(ctx, opts)
 	if err != nil {

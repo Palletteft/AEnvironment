@@ -75,6 +75,7 @@ type EnvEnvironment struct {
 	Name            string    `gorm:"column:name;size:256;not null;uniqueIndex:uk_name_version" json:"name"`
 	Version         string    `gorm:"column:version;size:64;not null;uniqueIndex:uk_name_version" json:"version"`
 	DeployType      string    `gorm:"column:deploy_type;size:64;not null;default:docker" json:"deploy_type"`
+	Backend         string    `gorm:"column:backend;size:32;not null;default:sandbox" json:"backend"`
 	Owner           string    `gorm:"column:owner;size:64;not null;default:''" json:"owner"`
 	Description     *string   `gorm:"column:description;size:512" json:"description"`
 	CodeURL         *string   `gorm:"column:code_url;size:4000" json:"code_url"`

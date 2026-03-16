@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
+
 	"api-service/models"
 	backendmodels "envhub/models"
 
@@ -29,7 +31,7 @@ import (
 
 // EnvInstanceController handles EnvInstance operations
 type EnvInstanceController struct {
-	envInstanceService    service.EnvInstanceService // use interface
+	serviceRegistry       *service.EnvInstanceServiceRegistry
 	backendClient         *service.BackendClient
 	redisClient           *service.RedisClient
 	toolsDiscoveryService *service.ToolsDiscoveryService
@@ -37,15 +39,15 @@ type EnvInstanceController struct {
 
 // NewEnvInstanceController creates a new EnvInstance controller instance
 func NewEnvInstanceController(
-	envInstanceService service.EnvInstanceService,
+	serviceRegistry *service.EnvInstanceServiceRegistry,
 	backendClient *service.BackendClient,
 	redisClient *service.RedisClient,
 ) *EnvInstanceController {
 	return &EnvInstanceController{
-		envInstanceService:    envInstanceService,
+		serviceRegistry:       serviceRegistry,
 		backendClient:         backendClient,
 		redisClient:           redisClient,
-		toolsDiscoveryService: service.NewToolsDiscoveryService(envInstanceService, backendClient),
+		toolsDiscoveryService: service.NewToolsDiscoveryService(serviceRegistry, backendClient),
 	}
 }
 
@@ -112,8 +114,13 @@ func (ctrl *EnvInstanceController) CreateEnvInstance(c *gin.Context) {
 	if req.Owner != "" {
 		backendEnv.DeployConfig["owner"] = req.Owner
 	}
-	// Call ScheduleClient to create Pod
-	envInstance, err := ctrl.envInstanceService.CreateEnvInstance(backendEnv)
+	// Resolve backend service from environment's backend field
+	envInstanceService, err := ctrl.serviceRegistry.Get(backendEnv.Backend)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, "Unsupported backend: "+backendEnv.Backend)
+		return
+	}
+	envInstance, err := envInstanceService.CreateEnvInstance(backendEnv)
 	if err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, "Failed to create: "+err.Error())
 		return
@@ -147,8 +154,7 @@ func (ctrl *EnvInstanceController) GetEnvInstance(c *gin.Context) {
 		backendmodels.JSONErrorWithMessage(c, 400, "Missing id parameter")
 		return
 	}
-	// Call ScheduleClient to query Pod
-	envInstance, err := ctrl.envInstanceService.GetEnvInstance(id)
+	envInstance, err := ctrl.getInstanceFromAnyBackend(id)
 	if err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, "Failed to query: "+err.Error())
 		return
@@ -165,9 +171,7 @@ func (ctrl *EnvInstanceController) DeleteEnvInstance(c *gin.Context) {
 		return
 	}
 
-	// Call ScheduleClient to delete Pod
-	err := ctrl.envInstanceService.DeleteEnvInstance(id)
-	if err != nil {
+	if err := ctrl.deleteInstanceFromAnyBackend(id); err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, "Failed to delete: "+err.Error())
 		return
 	}
@@ -229,7 +233,7 @@ func (ctrl *EnvInstanceController) ListEnvInstances(c *gin.Context) {
 		envName = c.Query("envName")
 	}
 
-	instances, err := ctrl.envInstanceService.ListEnvInstances(envName)
+	instances, err := ctrl.listInstancesFromAllBackends(envName)
 	if err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, err.Error())
 		return
@@ -255,6 +259,7 @@ func (ctrl *EnvInstanceController) DiscoverTools(c *gin.Context) {
 
 	go ctrl.toolsDiscoveryService.DiscoverAndUpdateTools(backendEnv)
 
+
 	backendmodels.JSONSuccess(c, true)
 }
 
@@ -279,10 +284,61 @@ func (ctrl *EnvInstanceController) Warmup(c *gin.Context) {
 		return
 	}
 
-	err = ctrl.envInstanceService.Warmup(backendEnv)
+	warmupService, err := ctrl.serviceRegistry.Get(backendEnv.Backend)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, "Unsupported backend: "+backendEnv.Backend)
+		return
+	}
+	err = warmupService.Warmup(backendEnv)
 	if err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, err.Error())
 		return
 	}
 	backendmodels.JSONSuccess(c, backendEnv)
+}
+
+// getInstanceFromAnyBackend tries all registered backends to find an instance by ID.
+func (ctrl *EnvInstanceController) getInstanceFromAnyBackend(id string) (*models.EnvInstance, error) {
+	var lastErr error
+	for _, svc := range ctrl.serviceRegistry.All() {
+		inst, err := svc.GetEnvInstance(id)
+		if err == nil {
+			return inst, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("instance %s not found in any backend", id)
+}
+
+// deleteInstanceFromAnyBackend tries all registered backends to delete an instance by ID.
+func (ctrl *EnvInstanceController) deleteInstanceFromAnyBackend(id string) error {
+	var lastErr error
+	for _, svc := range ctrl.serviceRegistry.All() {
+		err := svc.DeleteEnvInstance(id)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("instance %s not found in any backend", id)
+}
+
+// listInstancesFromAllBackends aggregates instances across all registered backends.
+func (ctrl *EnvInstanceController) listInstancesFromAllBackends(envName string) ([]*models.EnvInstance, error) {
+	var all []*models.EnvInstance
+	for _, svc := range ctrl.serviceRegistry.All() {
+		instances, err := svc.ListEnvInstances(envName)
+		if err != nil {
+			log.Warnf("failed to list instances from backend: %v", err)
+			continue
+		}
+		all = append(all, instances...)
+	}
+	return all, nil
 }

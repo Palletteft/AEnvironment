@@ -36,9 +36,7 @@ import (
 )
 
 var (
-	scheduleAddr string
-	scheduleType string
-	qps          int64
+	qps int64
 	// Token cache configuration
 	tokenEnabled         bool
 	tokenCacheMaxEntries int
@@ -47,9 +45,6 @@ var (
 )
 
 func init() {
-	pflag.StringVar(&scheduleAddr, "schedule-addr", "", "Meta service address (host:port)")
-	pflag.StringVar(&scheduleType, "schedule-type", "sandbox", "sandbox service schedule type, currently only 'k8s', 'standard' support")
-
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
 	pflag.IntVar(&tokenCacheMaxEntries, "token-cache-max-entries", 1000, "Maximum number of token cache entries (default 1000)")
@@ -115,20 +110,12 @@ func main() {
 		log.Fatalf("Failed to create backend client: %v", err)
 	}
 
-	var scheduleClient service.EnvInstanceService
-	var envServiceController *controller.EnvServiceController
+	// Build service registry: register all available backends
+	serviceRegistry := service.NewEnvInstanceServiceRegistry()
+
+	// sandbox backend (always available via config center)
 	var sandboxRegistry *service.SandboxRegistry
-	switch scheduleType {
-	case "k8s":
-		scheduleClient = service.NewScheduleClient(scheduleAddr)
-		envServiceController = controller.NewEnvServiceController(scheduleClient, backendClient, redisClient)
-	case "standard":
-		scheduleClient = service.NewEnvInstanceClient(scheduleAddr)
-	case "faas":
-		scheduleClient = service.NewFaaSClient(scheduleAddr)
-	case "local":
-		scheduleClient = service.NewDockerEnvInstanceService()
-	case "sandbox":
+	{
 		var sandboxStore service.SandboxStore
 		if redisClient != nil {
 			sandboxStore = service.NewRedisSandboxStore(redisClient.Client())
@@ -136,13 +123,26 @@ func main() {
 			sandboxStore = service.NewMemorySandboxStore()
 		}
 		sandboxSvc := service.NewSandboxEnvInstanceService(sbAPIKey, sbAPIURL, sandboxStore)
-		scheduleClient = sandboxSvc
+		serviceRegistry.Register("sandbox", sandboxSvc)
 		sandboxRegistry = sandboxSvc.Registry
-	default:
-		log.Fatalf("unsupported schedule type: %v", scheduleType)
 	}
 
-	envInstanceController := controller.NewEnvInstanceController(scheduleClient, backendClient, redisClient)
+	// k8s / standard / faas backends require schedule addr from config center
+	var envServiceController *controller.EnvServiceController
+	if appconfig.AppCf.ScheduleConfig != nil && appconfig.AppCf.ScheduleConfig.Addr != "" {
+		scheduleAddr := appconfig.AppCf.ScheduleConfig.Addr
+		k8sClient := service.NewScheduleClient(scheduleAddr)
+		serviceRegistry.Register("k8s", k8sClient)
+		envServiceController = controller.NewEnvServiceController(k8sClient, backendClient, redisClient)
+
+		serviceRegistry.Register("standard", service.NewEnvInstanceClient(scheduleAddr))
+		serviceRegistry.Register("faas", service.NewFaaSClient(scheduleAddr))
+	}
+
+	// local backend (always available)
+	serviceRegistry.Register("local", service.NewDockerEnvInstanceService())
+
+	envInstanceController := controller.NewEnvInstanceController(serviceRegistry, backendClient, redisClient)
 
 	// Main route configuration
 	mainRouter.POST("/env-instance",
@@ -198,7 +198,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Invalid cleanup interval: %v", err)
 	}
-	cleanManager := service.NewAEnvCleanManager(scheduleClient, interval).
+	cleanManager := service.NewAEnvCleanManager(serviceRegistry, interval).
 		WithMetrics(middleware.IncrementCleanupSuccess, middleware.IncrementCleanupFailure)
 	go cleanManager.Start()
 	defer cleanManager.Stop()
