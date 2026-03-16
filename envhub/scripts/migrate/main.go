@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/ioutil"
+	"log"
+	"os"
+	"time"
+
+	sdk "git.garena.com/shopee/platform/config-sdk-go"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+const (
+	configGroup     = "compass_llm"
+	configProject   = "llmadminplt"
+	configNamespace = "compass_llm_test_default"
+	configSecret    = "a020a1f66c69110d1a62a6a5c4d7cf6a736c909e172c23d0ed6e324f17963c7a"
+)
+
+type DatabaseConfig struct {
+	Port      int    `json:"port"`
+	SlavePort int    `json:"be_slave_port"`
+	Database  string `json:"database"`
+	Password  string `json:"password"`
+	Username  string `json:"username"`
+	Host      string `json:"host"`
+	SlaveHost string `json:"be_slave_host"`
+	Charset   string `json:"charset"`
+}
+
+var migrations = []struct {
+	name string
+	sql  string
+}{
+	{
+		name: "add backend column to env_environment",
+		sql: `ALTER TABLE env_environment
+			ADD COLUMN backend VARCHAR(32) NOT NULL DEFAULT 'sandbox'
+			COMMENT '后端容器类型: sandbox / k8s / standard / faas / local'
+			AFTER deploy_type`,
+	},
+}
+
+func main() {
+	env := "test"
+	if len(os.Args) > 1 {
+		env = os.Args[1]
+	}
+
+	ns, secret := configNamespace, configSecret
+	switch env {
+	case "test":
+		ns = "compass_llm_test_default"
+		secret = "a020a1f66c69110d1a62a6a5c4d7cf6a736c909e172c23d0ed6e324f17963c7a"
+	case "live":
+		ns = "compass_llm_live_default"
+		secret = "3752652bb4688b688c27f261c4b9526fb1f74233d4e71d42c0a71a5ac867dffb"
+	case "liveish":
+		ns = "compass_llm_liveish_default"
+		secret = "3752652bb4688b688c27f261c4b9526fb1f74233d4e71d42c0a71a5ac867dffb"
+	default:
+		log.Fatalf("unknown env: %s (supported: test, live, liveish)", env)
+	}
+
+	log.Printf("=== AEnv Database Migration ===")
+	log.Printf("environment: %s, namespace: %s", env, ns)
+
+	dbCfg := loadDBConfig(ns, secret)
+	log.Printf("database: %s@%s:%d/%s", dbCfg.Username, dbCfg.Host, dbCfg.Port, dbCfg.Database)
+
+	db := connectDB(dbCfg)
+
+	for i, m := range migrations {
+		log.Printf("[%d/%d] running: %s", i+1, len(migrations), m.name)
+		if err := db.Exec(m.sql).Error; err != nil {
+			if isDuplicateColumnError(err) {
+				log.Printf("[%d/%d] skipped (column already exists)", i+1, len(migrations))
+			} else {
+				log.Fatalf("[%d/%d] FAILED: %v", i+1, len(migrations), err)
+			}
+		} else {
+			log.Printf("[%d/%d] OK", i+1, len(migrations))
+		}
+	}
+
+	log.Printf("=== Migration complete ===")
+}
+
+func loadDBConfig(namespace, secret string) *DatabaseConfig {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := sdk.Connect(ctx)
+	if err != nil {
+		log.Fatalf("failed to connect config center: %v", err)
+	}
+
+	ns, _, err := client.Subscribe(
+		sdk.NewNamespaceIdentity(configGroup, configProject, namespace),
+		sdk.WithNamespaceSecret(secret),
+	)
+	if err != nil {
+		log.Fatalf("failed to subscribe namespace: %v", err)
+	}
+
+	r := ns.GetAsReader("database")
+	if r == nil {
+		log.Fatalf("config key 'database' not found in namespace %s", namespace)
+	}
+	bs, err := ioutil.ReadAll(r)
+	if err != nil {
+		log.Fatalf("failed to read 'database' config: %v", err)
+	}
+
+	var cfg DatabaseConfig
+	if err := json.Unmarshal(bs, &cfg); err != nil {
+		log.Fatalf("failed to parse database config: %v", err)
+	}
+	return &cfg
+}
+
+func connectDB(cfg *DatabaseConfig) *gorm.DB {
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
+		cfg.Username, cfg.Password, cfg.Host, cfg.Port, cfg.Database)
+
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		log.Fatalf("failed to connect database: %v", err)
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Fatalf("failed to get sql.DB: %v", err)
+	}
+	if err := sqlDB.Ping(); err != nil {
+		log.Fatalf("failed to ping database: %v", err)
+	}
+
+	return db
+}
+
+func isDuplicateColumnError(err error) bool {
+	return err != nil && (contains(err.Error(), "Duplicate column name") || contains(err.Error(), "1060"))
+}
+
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && searchString(s, substr)
+}
+
+func searchString(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}

@@ -80,6 +80,9 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		opts.Mcp = mcpServers
 	}
 
+	log.Infof("sandbox create request: template=%s timeout=%d image=%s envVars=%v metadata=%v mcpServers=%d",
+		opts.Template, opts.Timeout, meta[sandboxMetaKeyImage], opts.EnvVars, opts.Metadata, len(opts.Mcp))
+
 	sb, err := sandbox.NewSandbox(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sandbox: %w", err)
