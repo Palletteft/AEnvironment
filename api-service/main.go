@@ -103,9 +103,9 @@ func main() {
 		sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
 	}
 
-	// Backend addr from config center
-	var backendAddr string
-	if appconfig.AppCf.BackendConfig != nil {
+	// Backend addr from config center, with default
+	backendAddr := "https://compass.llm.test.shopee.io/aenv-envhub/"
+	if appconfig.AppCf.BackendConfig != nil && appconfig.AppCf.BackendConfig.Addr != "" {
 		backendAddr = appconfig.AppCf.BackendConfig.Addr
 	}
 

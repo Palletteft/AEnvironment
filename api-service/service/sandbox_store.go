@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -12,7 +11,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const sandboxKeyPrefix = "sandbox:"
+const (
+	sandboxKeyPrefix = "sandbox:"
+	sandboxIndexKey  = "sandbox:_index"
+)
 
 // SandboxInstanceInfo holds the serializable metadata for a sandbox instance.
 type SandboxInstanceInfo struct {
@@ -51,6 +53,7 @@ func (s *RedisSandboxStore) Save(ctx context.Context, id string, info *SandboxIn
 	if err := s.client.Set(ctx, sandboxKeyPrefix+id, data, ttl).Err(); err != nil {
 		return fmt.Errorf("failed to save sandbox info to redis: %w", err)
 	}
+	s.client.SAdd(ctx, sandboxIndexKey, id)
 	return nil
 }
 
@@ -73,38 +76,36 @@ func (s *RedisSandboxStore) Delete(ctx context.Context, id string) error {
 	if err := s.client.Del(ctx, sandboxKeyPrefix+id).Err(); err != nil {
 		return fmt.Errorf("failed to delete sandbox info from redis: %w", err)
 	}
+	s.client.SRem(ctx, sandboxIndexKey, id)
 	return nil
 }
 
 func (s *RedisSandboxStore) List(ctx context.Context, envName string) (map[string]*SandboxInstanceInfo, error) {
-	result := make(map[string]*SandboxInstanceInfo)
-	var cursor uint64
-	for {
-		keys, nextCursor, err := s.client.Scan(ctx, cursor, sandboxKeyPrefix+"*", 100).Result()
+	ids, err := s.client.SMembers(ctx, sandboxIndexKey).Result()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list sandbox index: %w", err)
+	}
+	result := make(map[string]*SandboxInstanceInfo, len(ids))
+	for _, id := range ids {
+		data, err := s.client.Get(ctx, sandboxKeyPrefix+id).Bytes()
+		if err == redis.Nil {
+			// Data key expired but index entry remains; clean up
+			s.client.SRem(ctx, sandboxIndexKey, id)
+			continue
+		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to scan sandbox keys: %w", err)
+			log.Warnf("failed to get sandbox %s: %v", id, err)
+			continue
 		}
-		for _, key := range keys {
-			data, err := s.client.Get(ctx, key).Bytes()
-			if err != nil {
-				log.Warnf("failed to get sandbox key %s: %v", key, err)
-				continue
-			}
-			var info SandboxInstanceInfo
-			if err := json.Unmarshal(data, &info); err != nil {
-				log.Warnf("failed to unmarshal sandbox key %s: %v", key, err)
-				continue
-			}
-			if envName != "" && info.EnvName != envName {
-				continue
-			}
-			id := strings.TrimPrefix(key, sandboxKeyPrefix)
-			result[id] = &info
+		var info SandboxInstanceInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			log.Warnf("failed to unmarshal sandbox %s: %v", id, err)
+			continue
 		}
-		cursor = nextCursor
-		if cursor == 0 {
-			break
+		if envName != "" && info.EnvName != envName {
+			continue
 		}
+		result[id] = &info
 	}
 	return result, nil
 }

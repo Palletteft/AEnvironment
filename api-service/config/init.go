@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"log"
 	"os"
 	"time"
 
@@ -31,6 +32,7 @@ func Init(group, project string, envNS map[string][2]string) {
 		nsPair = envNS["dev"]
 	}
 	nsName, nsSecret := nsPair[0], nsPair[1]
+	log.Printf("loading config from config center: group=%s, project=%s, namespace=%s", group, project, nsName)
 	CfStore = initStoreForConfigCenter(group, project, nsName, nsSecret)
 	CfStore.Init(AppCf)
 }
