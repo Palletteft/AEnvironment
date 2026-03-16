@@ -52,8 +52,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	envVars := s.resolveEnvVars(req)
 
 	meta := map[string]string{
-		"env_name":    req.Name,
-		"env_version": req.Version,
+		"e2b.agents.kruise.io/image": req.Artifacts[0].Content,
 	}
 	owner := ""
 	if req.Owner != "" {
