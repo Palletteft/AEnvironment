@@ -1,14 +1,14 @@
 {
-  "version": "0.1.24",
+  "version": "0.1.25",
   "source": "pypi",
-  "build_version": "0.1.24",
-  "build_commit": "dec6381",
-  "build_date": "2026-03-17T16:13:25.907019",
+  "build_version": "0.1.25",
+  "build_commit": "0e6fe22",
+  "build_date": "2026-03-17T17:34:05.205285",
   "build_branch": "main",
   "python_version": "3.14.0",
   "build_host": "CN6KR2H3D1",
-  "git_commit": "dec6381",
+  "git_commit": "0e6fe22",
   "git_branch": "main",
-  "git_date": "2026-03-16 19:25:08 +0800",
+  "git_date": "2026-03-17 16:47:19 +0800",
   "dirty": true
 }

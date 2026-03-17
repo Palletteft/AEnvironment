@@ -841,4 +841,4 @@ def load_builder(build_type: str | None = None) -> ArtifactBuilder:
             f"Unknown build type: {build_type!r}. "
             f"Available types: {sorted(_BUILDER_REGISTRY)}"
         )
-    return builder_cls(build_config)
+    return builder_cls()

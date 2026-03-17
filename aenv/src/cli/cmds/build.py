@@ -458,12 +458,26 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
         build_config=build_config,
         push_required=True,
     )
+    start_time = time.time()
     try:
         RemoteBotBuilder(build_config).trigger(bot_ctx)
     except RuntimeError as e:
         console.print(f"\n[red]Remote build failed:[/red] {e}")
         raise click.Abort() from e
 
-    console.print()
-    console.print(f"[bold green]Build complete:[/bold green] [cyan]{full_image}[/cyan]")
+    duration = time.time() - start_time
+    console.print(
+        Panel(
+            f"[bold green]Build completed successfully![/bold green]\n"
+            f"Image: [cyan]{full_image}[/cyan]\n"
+            f"Tags: [yellow]{tag}[/yellow]\n"
+            f"Build Type: [magenta]sandbox[/magenta]\n"
+            f"Duration: [magenta]{duration:.2f}s[/magenta]",
+            title="Build Complete",
+            border_style="green",
+        )
+    )
+    tracker = BuildProgressTracker()
+    tracker.console = console
+    tracker.show_build_summary(full_image, tag, duration, "sandbox")
     _refresh_env_artifact(env_build_config, full_image)
