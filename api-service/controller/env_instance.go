@@ -54,6 +54,7 @@ func NewEnvInstanceController(
 // CreateEnvInstanceRequest represents the request body for creating an EnvInstance
 type CreateEnvInstanceRequest struct {
 	EnvName              string            `json:"envName" binding:"required"`
+	InstanceID           string            `json:"instance_id"`
 	Datasource           string            `json:"datasource"`
 	EnvironmentVariables map[string]string `json:"environment_variables"`
 	Arguments            []string          `json:"arguments"`
@@ -113,6 +114,9 @@ func (ctrl *EnvInstanceController) CreateEnvInstance(c *gin.Context) {
 	// Set owner for controller to store in pod label
 	if req.Owner != "" {
 		backendEnv.DeployConfig["owner"] = req.Owner
+	}
+	if req.InstanceID != "" {
+		backendEnv.DeployConfig["instance_id"] = req.InstanceID
 	}
 	// Resolve backend service from environment's backend field
 	envInstanceService, err := ctrl.serviceRegistry.Get(backendEnv.Backend)

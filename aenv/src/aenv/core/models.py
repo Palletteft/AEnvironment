@@ -90,6 +90,7 @@ class EnvInstanceCreateRequest(BaseModel):
     envName: str = Field(description="Environment name")
     datasource: str = Field(default="", description="Data source")
     ttl: str = Field(default="", description="time_to_live")
+    instance_id: Optional[str] = Field(None, description="Optional sandbox ID to connect to an existing instance instead of creating a new one")
     environment_variables: Optional[Dict[str, str]] = (
         Field(None, description="Environment variables"),
     )
