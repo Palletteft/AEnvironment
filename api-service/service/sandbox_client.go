@@ -136,13 +136,15 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		log.Warnf("failed to persist sandbox metadata to store: %v", err)
 	}
 
-	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders)
-
 	mcpToken := ""
 	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil {
 		mcpToken = token
+	} else {
+		log.Warnf("failed to get MCP token for sandbox %s: %v", sandboxID, tokenErr)
 	}
+
+	capabilities := GetCapabilitiesForTemplate(template)
+	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders, mcpToken)
 
 	instance := models.NewEnvInstanceWithStatus(
 		sandboxID,
