@@ -414,7 +414,17 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
     tag = image_tag if isinstance(image_tag, str) else (image_tag[0] if image_tag else "")
     full_image = f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{tag}"
 
-    console.print(f"[bold]Remote build:[/bold] [cyan]{full_image}[/cyan]")
+    console.print(
+        Panel(
+            f"[bold green]Starting Docker Build[/bold green]\n"
+            f"Image: [cyan]{image_name}[/cyan]\n"
+            f"Tags: [yellow]{tag}[/yellow]\n"
+            f"Platform: [yellow]{SANDBOX_PLATFORM}[/yellow]\n"
+            f"Build Type: [magenta]sandbox[/magenta]",
+            title="Build Information",
+            border_style="green",
+        )
+    )
     console.print(f"[dim]build_bot:[/dim] {build_config['build_bot']['url']}")
     console.print()
 
