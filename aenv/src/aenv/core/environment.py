@@ -108,6 +108,7 @@ class Environment:
         env_name: str,
         datasource: str = "",
         ttl: str = "30m",
+        instance_id: Optional[str] = None,
         environment_variables: Optional[Dict[str, str]] = None,
         arguments: Optional[List[str]] = None,
         aenv_url: Optional[str] = None,
@@ -124,18 +125,21 @@ class Environment:
         Args:
             env_name: Name of the environment
             datasource: the data source for mounting on the mcp server
+            ttl: Time to live in seconds defaults to 10 minutes
+            instance_id: Optional sandbox ID to connect to an existing instance instead of creating a new one
             environment_variables: Optional environment variables set in envInstance
             arguments: Optional command line arguments for envInstance entrypoint
             aenv_url: AEnv Scheduler URL (defaults to env var AENV_SYSTEM_URL)
             timeout: Request timeout in seconds
             startup_timeout: Startup timeout in seconds
-            ttl: Time to live in seconds defaults to 10 minutes
             max_retries: Maximum retry attempts for failed requests
             api_key: Optional API key for authentication
             skip_for_healthy: Skip health check if True (defaults to False)
+            owner: Optional owner of the instance
         """
         self.env_name = env_name
         self.datasource = datasource
+        self.instance_id = instance_id
         self.environment_variables = environment_variables or {}
         self.arguments = arguments or []
         self.dummy_instance_ip = os.getenv("DUMMY_INSTANCE_IP")
@@ -842,6 +846,7 @@ class Environment:
             self._instance = await self._client.create_env_instance(
                 name=self.env_name,
                 datasource=self.datasource,
+                instance_id=self.instance_id,
                 environment_variables=env_vars,
                 arguments=self.arguments,
                 ttl=self.ttl,

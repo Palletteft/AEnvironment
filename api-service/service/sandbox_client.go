@@ -53,58 +53,75 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	timeout := s.resolveTimeout(req)
 	envVars := s.resolveEnvVars(req)
 
-	meta := map[string]string{}
-	if image := req.GetImage(); image != "" {
-		meta[sandboxMetaKeyImage] = image
-	}
 	owner := ""
 	if req.Owner != "" {
-		meta["owner"] = req.Owner
 		owner = req.Owner
 	}
 	if o, ok := req.DeployConfig["owner"].(string); ok && o != "" {
-		meta["owner"] = o
 		owner = o
 	}
 
-	opts := sandbox.CreateOptions{
-		Template:         template,
-		Timeout:          timeout,
-		Metadata:         meta,
-		EnvVars:          envVars,
-		ConnectionConfig: s.connectionConfig,
+	// Check if user wants to connect to an existing sandbox
+	instanceID, _ := req.DeployConfig["instance_id"].(string)
+
+	var sb sandbox.Sandbox
+	var sandboxID string
+	var tunnelHeaders map[string]string
+
+	if instanceID != "" {
+		log.Infof("sandbox connect request: instance_id=%s timeout=%d", instanceID, timeout)
+		connectedSb, err := sandbox.Connect(ctx, instanceID, timeout, s.connectionConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to sandbox %s: %w", instanceID, err)
+		}
+		sb = connectedSb
+		sandboxID = connectedSb.GetSandboxID()
+		tunnelHeaders = connectedSb.GetSandboxHeaders()
+	} else {
+		meta := map[string]string{}
+		if image := req.GetImage(); image != "" {
+			meta[sandboxMetaKeyImage] = image
+		}
+		if owner != "" {
+			meta["owner"] = owner
+		}
+
+		opts := sandbox.CreateOptions{
+			Template:         template,
+			Timeout:          timeout,
+			Metadata:         meta,
+			EnvVars:          envVars,
+			ConnectionConfig: s.connectionConfig,
+		}
+
+		mcpServers := s.resolveMcpConfig(req)
+		if len(mcpServers) > 0 {
+			opts.Mcp = mcpServers
+		}
+
+		log.Infof("sandbox create request: template=%s timeout=%d image=%s envVars=%v metadata=%v mcpServers=%d",
+			opts.Template, opts.Timeout, meta[sandboxMetaKeyImage], opts.EnvVars, opts.Metadata, len(opts.Mcp))
+
+		createdSb, err := sandbox.NewSandbox(ctx, opts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create sandbox: %w", err)
+		}
+		sb = createdSb
+		sandboxID = createdSb.GetSandboxID()
+		tunnelHeaders = createdSb.GetSandboxHeaders()
 	}
-
-	mcpServers := s.resolveMcpConfig(req)
-	if len(mcpServers) > 0 {
-		opts.Mcp = mcpServers
-	}
-
-	log.Infof("sandbox create request: template=%s timeout=%d image=%s envVars=%v metadata=%v mcpServers=%d",
-		opts.Template, opts.Timeout, meta[sandboxMetaKeyImage], opts.EnvVars, opts.Metadata, len(opts.Mcp))
-
-	sb, err := sandbox.NewSandbox(ctx, opts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create sandbox: %w", err)
-	}
-
-	sandboxID := sb.GetSandboxID()
 
 	s.mu.Lock()
 	s.sandboxes[sandboxID] = sb
 	s.mu.Unlock()
 
 	mcpURL := sb.GetMcpURL()
-	// SDK bug workaround: GetMcpURL() produces "https://https://host/mcp" when
-	// mcpGatewayClient is nil, because GetPublicHost() already includes the scheme.
 	if idx := strings.Index(mcpURL, "://"); idx >= 0 {
 		rest := mcpURL[idx+3:]
 		if strings.HasPrefix(rest, "https://") || strings.HasPrefix(rest, "http://") {
 			mcpURL = rest
 		}
 	}
-
-	tunnelHeaders := sb.GetSandboxHeaders()
 	storeInfo := &SandboxInstanceInfo{
 		EnvName:       req.Name,
 		EnvVersion:    req.Version,
@@ -146,7 +163,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		}
 	}
 
-	log.Infof("sandbox created: id=%s template=%s mcpURL=%s", sandboxID, template, mcpURL)
+	log.Infof("sandbox ready: id=%s template=%s mcpURL=%s connected=%v", sandboxID, template, mcpURL, instanceID != "")
 	return instance, nil
 }
 
