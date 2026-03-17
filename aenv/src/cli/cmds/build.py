@@ -39,6 +39,7 @@ from cli.extends.artifacts.artifacts_builder import (
     SANDBOX_REGISTRY_NAMESPACE,
     load_builder,
 )
+from cli.extends.storage.storage_manager import StorageContext, load_storage
 from cli.utils.cli_config import get_config_manager
 
 
@@ -168,14 +169,6 @@ def build(
 
     # project config.json buildConfig.type takes precedence over cli_config
     build_type = env_build_config.get("buildConfig", {}).get("type") or build_config.get("type", "local")
-    docker_sock = build_config.get("build_args", {}).get("socket", "")
-    docker_sock_path = docker_sock.removeprefix("unix://")
-    docker_sock_idx = Path(docker_sock_path)
-    if not docker_sock_idx.exists():
-        console.print(
-            f"[red]Error: Docker socket {docker_sock_idx} specified in config {config_path} does not exist[/red]"
-        )
-        raise click.Abort()
 
     # Initialize build context
     work_path = Path(work_dir).resolve()
@@ -194,6 +187,32 @@ def build(
             image_tag = env_build_config.get("version")
     if not image_name or not image_tag:
         console.print("[red]Error: Image name or tag is not configured[/red]")
+        raise click.Abort()
+
+    # ── Remote build_bot path ──────────────────────────────────────────────────
+    # If build_type is "sandbox" and build_bot.url is configured, upload the
+    # source to USS then delegate the actual docker build to the remote service.
+    bot_url = build_config.get("build_bot", {}).get("url", "")
+    if build_type == "sandbox" and bot_url:
+        _run_remote_bot_build(
+            console=console,
+            work_path=work_path,
+            image_name=image_name,
+            image_tag=image_tag,
+            build_config=build_config,
+            env_build_config=env_build_config,
+        )
+        return
+    # ──────────────────────────────────────────────────────────────────────────
+
+    # Local / sandbox-via-docker-socket path: check socket exists
+    docker_sock = build_config.get("build_args", {}).get("socket", "")
+    docker_sock_path = docker_sock.removeprefix("unix://")
+    docker_sock_idx = Path(docker_sock_path)
+    if not docker_sock_idx.exists():
+        console.print(
+            f"[red]Error: Docker socket {docker_sock_idx} specified in config {config_path} does not exist[/red]"
+        )
         raise click.Abort()
 
     registry_settings = build_config.get("registry", {})
@@ -377,3 +396,64 @@ def _refresh_env_artifact(env_config, artifact):
         if not image_exist_flag:
             artifacts.append({"type": "image", "content": artifact})
         f.write(json.dumps(env_config, indent=4))
+
+
+def _run_remote_bot_build(console, work_path, image_name, image_tag, build_config, env_build_config):
+    """Upload source to USS then trigger remote build_bot and stream logs.
+
+    This is the sandbox + build_bot path: no local Docker required.
+    """
+    from cli.extends.artifacts.artifacts_builder import (
+        ArtifactBuildContext,
+        RemoteBotBuilder,
+        SANDBOX_REGISTRY_HOST,
+        SANDBOX_REGISTRY_NAMESPACE,
+        SANDBOX_PLATFORM,
+    )
+
+    tag = image_tag if isinstance(image_tag, str) else (image_tag[0] if image_tag else "")
+    full_image = f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{tag}"
+
+    console.print(f"[bold]Remote build:[/bold] [cyan]{full_image}[/cyan]")
+    console.print(f"[dim]build_bot:[/dim] {build_config['build_bot']['url']}")
+    console.print()
+
+    # Step 1: upload source to USS
+    console.print("[bold]Step 1/2[/bold]  Uploading source to USS ...")
+    storage = load_storage()
+    ctx_upload = StorageContext(
+        src_url=str(work_path),
+        infos={"name": image_name, "version": tag},
+    )
+    result = storage.upload(ctx_upload)
+    if not result.state:
+        console.print("[red]Upload failed[/red]")
+        raise click.Abort()
+    uss_url = result.dest_url
+    console.print(f"[green]Uploaded:[/green] {uss_url}")
+    console.print()
+
+    # Step 2: trigger remote build and stream logs
+    console.print("[bold]Step 2/2[/bold]  Building remotely ...")
+    build_config = build_config.copy()
+    build_config["uss_url"] = uss_url
+
+    bot_ctx = ArtifactBuildContext(
+        work_dir=str(work_path),
+        image_name=image_name,
+        image_tag=tag,
+        registry=SANDBOX_REGISTRY_HOST,
+        namespace=SANDBOX_REGISTRY_NAMESPACE,
+        platform=SANDBOX_PLATFORM,
+        build_config=build_config,
+        push_required=True,
+    )
+    try:
+        RemoteBotBuilder(build_config).trigger(bot_ctx)
+    except RuntimeError as e:
+        console.print(f"\n[red]Remote build failed:[/red] {e}")
+        raise click.Abort() from e
+
+    console.print()
+    console.print(f"[bold green]Build complete:[/bold green] [cyan]{full_image}[/cyan]")
+    _refresh_env_artifact(env_build_config, full_image)

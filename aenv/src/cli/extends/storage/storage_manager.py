@@ -427,20 +427,24 @@ class AEnvHubStorage(Storage):
         ]
         print(f"Uploading {len(files)} files to remote...")
 
-        oss_base: list[str] = []
+        # OSS path format is fixed: <scheme>://<host>/<prefix>/<name>-<version>/<file>
+        # Get a sample signed URL upfront to extract the stable base (scheme+host+prefix).
+        sample_url = hub_client.apply_sign_url(name, version, file=files[0].relative_to(work_dir).as_posix())
+        parsed = urlparse(sample_url)
+        # Strip query string and the file portion; result is .../name-version
+        sample_rel = files[0].relative_to(work_dir).as_posix()
+        base_path = parsed.path
+        if base_path.endswith("/" + sample_rel):
+            base_path = base_path[: -(len(sample_rel) + 1)]
+        oss_base = f"{parsed.scheme}://{parsed.netloc}{base_path}"
 
         def _upload_one(file_path: Path) -> str:
-            rel = file_path.relative_to(work_dir)
-            oss_url = hub_client.apply_sign_url(name, version, file=str(rel))
-            if not oss_base:
-                parsed = urlparse(oss_url)
-                # strip the file part to get the folder prefix
-                folder = parsed.path.rsplit("/", 1)[0]
-                oss_base.append(f"{parsed.scheme}://{parsed.netloc}{folder}")
+            rel_str = file_path.relative_to(work_dir).as_posix()
+            oss_url = hub_client.apply_sign_url(name, version, file=rel_str)
             with open(file_path, "rb") as f:
                 response = requests.put(oss_url, data=f, headers=headers)
                 response.raise_for_status()
-            return str(rel)
+            return rel_str
 
         done = 0
         with ThreadPoolExecutor(max_workers=8) as executor:
@@ -450,7 +454,7 @@ class AEnvHubStorage(Storage):
                 done += 1
                 print(f"[{done}/{len(files)}] {rel}")
 
-        dest = oss_base[0] if oss_base else f"{prefix}/{name}-{version}"
+        dest = oss_base
         print(f"Uploaded to: {dest}/")
         return StorageStatus(state=True, dest_url=dest)
 

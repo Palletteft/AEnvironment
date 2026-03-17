@@ -24,5 +24,8 @@ python -m build
 # PKG_NAME 类似shopee_aenvironment-0.1.10-py3-none-any.whl
 PKG_NAME="shopee_aenvironment-${VERSION}-py3-none-any.whl"
 
+USER_EMAIL=""
+SPACE_USER_TOKEN=""
+
 # TODO: 替换下面的USER_EMAIL和SPACE_USER_TOKEN
-twine upload --repository-url https://pypi.shopee.io -u USER_EMAIL -p SPACE_USER_TOKEN dist/$PKG_NAME --verbose
+twine upload --repository-url https://pypi.shopee.io -u $USER_EMAIL -p $SPACE_USER_TOKEN dist/$PKG_NAME --verbose

@@ -111,8 +111,9 @@ class DockerArtifactBuilder(ArtifactBuilder):
         sock_address = build_args.get("socket")
         if not sock_address:
             raise Exception("you must provide socket address by config")
-
-        self.docker_client = docker.DockerClient(base_url=sock_address)
+        # Push of large images can exceed default 60s read timeout
+        timeout = build_args.get("timeout", 600)
+        self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
 
     def trigger(self, ctx: ArtifactBuildContext):
         """Trigger Docker image build and push operations.
@@ -474,7 +475,9 @@ class SandboxArtifactBuilder(ArtifactBuilder):
         sock_address = build_args.get("socket")
         if not sock_address:
             raise Exception("you must provide socket address by config")
-        self.docker_client = docker.DockerClient(base_url=sock_address)
+        # Push of large images can exceed default 60s read timeout
+        timeout = build_args.get("timeout", 600)
+        self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
         self.config = config
 
     def trigger(self, ctx: ArtifactBuildContext):
@@ -606,23 +609,22 @@ class SandboxArtifactBuilder(ArtifactBuilder):
             List of image references in ``name@sha256:digest`` format for signing.
         """
         registry_settings = self.config.get("registry", {})
-        auth_config = {
-            "username": registry_settings.get("username", ""),
-            "password": registry_settings.get("password", ""),
-        }
+        username = registry_settings.get("username", "")
+        password = registry_settings.get("password", "")
+        # Only pass explicit credentials when both are provided; otherwise let
+        # the Docker daemon use the credentials already stored in
+        # ~/.docker/config.json (same as `docker push` on the command line).
+        auth_config = {"username": username, "password": password} if (username and password) else None
         digest_refs = []
         for tag in tags:
             full_image_name = f"{image_name}:{tag}"
             print(f"Pushing sandbox image: {full_image_name}")
             digest = None
             try:
-                push_logs = self.docker_client.api.push(
-                    repository=image_name,
-                    tag=tag,
-                    stream=True,
-                    decode=True,
-                    auth_config=auth_config,
-                )
+                push_kwargs = dict(repository=image_name, tag=tag, stream=True, decode=True)
+                if auth_config:
+                    push_kwargs["auth_config"] = auth_config
+                push_logs = self.docker_client.api.push(**push_kwargs)
                 for log_data in push_logs:
                     if "status" in log_data:
                         print(log_data["status"])
@@ -705,9 +707,117 @@ class SandboxArtifactBuilder(ArtifactBuilder):
             print(f"Successfully signed: {ref}")
 
 
+class RemoteBotBuilder(ArtifactBuilder):
+    """Triggers a remote build_bot service and streams logs locally.
+
+    Requires ``build_config.build_bot`` in cli_config.json:
+        {
+          "type": "sandbox",
+          "build_bot": {
+            "url": "http://build-bot.internal:8080"
+          },
+          ...
+        }
+
+    The caller must have already uploaded code to USS and provide
+    ``ctx.build_config["uss_url"]`` with the USS directory path.
+    """
+
+    def __init__(self, config: dict):
+        build_bot_cfg = config.get("build_bot", {})
+        self.bot_url = build_bot_cfg.get("url", "http://10.71.0.123:8089").rstrip("/")
+        if not self.bot_url:
+            raise ValueError(
+                "build_config.build_bot.url is required for remote build_bot. "
+                "Set it in ~/.aenv/cli_config.json"
+            )
+
+    def trigger(self, ctx: ArtifactBuildContext):
+        import json as _json
+        import urllib.request
+        import urllib.error
+
+        uss_url = (ctx.build_config or {}).get("uss_url", "")
+        if not uss_url:
+            raise ValueError("ctx.build_config['uss_url'] must be set before calling RemoteBotBuilder")
+
+        # Step 1: submit task
+        payload = _json.dumps({
+            "env_name": ctx.image_name,
+            "version":  ctx.image_tag if isinstance(ctx.image_tag, str) else (ctx.image_tag[0] if ctx.image_tag else ""),
+            "uss_url":  uss_url,
+        }).encode()
+        req = urllib.request.Request(
+            f"{self.bot_url}/api/trigger",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                result = _json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            raise RuntimeError(f"build_bot trigger failed HTTP {e.code}: {body}") from e
+
+        task_id = result.get("task_id") or result.get("data", {}).get("task_id")
+        if not task_id:
+            raise RuntimeError(f"build_bot returned no task_id: {result}")
+
+        print(f"  Remote build task: {task_id[:8]}...")
+        print(f"  Streaming logs from {self.bot_url} ...")
+        print()
+
+        # Step 2: stream SSE logs
+        self._stream_logs(task_id)
+
+    def _stream_logs(self, task_id: str):
+        import urllib.request
+        import urllib.error
+        import socket
+
+        url = f"{self.bot_url}/api/tasks/{task_id}/stream"
+        req = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
+
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                last_status = None
+                buf = ""
+                event_type = "log"
+                for raw in resp:
+                    line = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
+                    if line.startswith("event:"):
+                        event_type = line[6:].strip()
+                        continue
+                    if line.startswith("data:"):
+                        data = line[5:].strip()
+                        if event_type == "log":
+                            print(data)
+                            sys.stdout.flush()
+                        elif event_type == "status":
+                            last_status = data
+                        elif event_type == "done":
+                            last_status = data
+                            break
+                        event_type = "log"
+                    elif line == "":
+                        event_type = "log"
+
+                if last_status == "failed":
+                    raise RuntimeError("Remote build failed. See logs above.")
+                if last_status != "success":
+                    raise RuntimeError(f"Remote build ended with unexpected status: {last_status}")
+
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Failed to connect to build_bot stream: {e}") from e
+        except socket.timeout:
+            raise RuntimeError("build_bot stream timed out (10 min)") from None
+
+
 _BUILDER_REGISTRY: dict[str, type[ArtifactBuilder]] = {
     "local": DockerArtifactBuilder,
     "sandbox": SandboxArtifactBuilder,
+    "remote_bot": RemoteBotBuilder,
 }
 
 
