@@ -241,6 +241,8 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		return
 	}
 
+	oldImage := env.GetImage()
+
 	if req.Backend != "" {
 		env.Backend = req.Backend
 	}
@@ -282,6 +284,12 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	// Code changes trigger image build
 	if ctrl.ciTrigger != nil {
 		go ctrl.ciTrigger.Trigger(env)
+	}
+
+	// Trigger tools discovery when image changes
+	newImage := env.GetImage()
+	if ctrl.toolsTrigger != nil && newImage != "" && newImage != oldImage {
+		go ctrl.toolsTrigger.Trigger(env)
 	}
 
 	models.JSONSuccess(c, true)

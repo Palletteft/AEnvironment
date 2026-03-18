@@ -247,6 +247,34 @@ func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) e
 	return nil
 }
 
+// UpdateEnvStatus updates the status field of an environment in envhub.
+func (c *BackendClient) UpdateEnvStatus(name, version, status string) error {
+	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
+
+	body, err := json.Marshal(map[string]interface{}{"status": status})
+	if err != nil {
+		return fmt.Errorf("failed to marshal status: %v", err)
+	}
+
+	httpReq, err := http.NewRequest("PUT", url, bytes.NewBuffer(body))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
+	}
+	return nil
+}
+
 func (c *BackendClient) SearchDatasource(scenario, key string) (string, error) {
 	url := fmt.Sprintf("%s/data?scenario=%s&instance=%s", c.baseURL, scenario, key)
 
