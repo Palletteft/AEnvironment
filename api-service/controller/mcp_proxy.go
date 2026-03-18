@@ -77,48 +77,48 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
 
-	// For sandbox instances, override proxyURL and inject tunnel routing headers
-	// BEFORE any routing (including health check), so that:
-	// 1. Health check proxies to the real sandbox, not back to the gateway
-	// 2. All MCP requests carry the tunnel headers needed for routing
+	// Determine once whether this instance is a sandbox to avoid repeated
+	// registry lookups (each getEntry call may hit Redis for non-sandbox IDs).
+	isSandbox := false
 	if g.sandboxRegistry != nil {
 		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
 			proxyURL = registeredURL
 			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
+			isSandbox = true
 		}
-		if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
-			for k, v := range tunnelHeaders {
-				c.Request.Header.Set(k, v)
+		if isSandbox {
+			if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
+				for k, v := range tunnelHeaders {
+					c.Request.Header.Set(k, v)
+				}
 			}
 		}
 	}
 
 	if path == PathHealth {
-		// For sandbox instances, the SDK already confirmed the sandbox is
-		// running when it was created. Templates without an internal MCP
-		// server (e.g. "base") have no /health endpoint, so proxying would
-		// fail with 502. Return healthy directly for registered instances.
-		if g.sandboxRegistry != nil {
-			instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
-			if g.sandboxRegistry.GetMcpURL(instanceID) != "" {
-				c.JSON(http.StatusOK, gin.H{
-					"success": true,
-					"data": gin.H{
-						"status":  "healthy",
-						"message": "sandbox instance is running",
-					},
-				})
-				return
-			}
+		if isSandbox {
+			// Templates without an internal MCP server (e.g. "base") have no
+			// /health endpoint. Return healthy directly for sandbox instances.
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"data": gin.H{
+					"status":  "healthy",
+					"message": "sandbox instance is running",
+				},
+			})
+			return
 		}
 		g.healthCheck(c)
 		return
 	}
 
 	if proxyURL != "" {
-		// For non-SSE POST requests, try to intercept sandbox-related MCP requests
-		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {
+		// Only intercept MCP protocol messages for sandbox instances.
+		// Non-sandbox backends (local, k8s, standard, faas) must have all
+		// MCP traffic proxied transparently so the container handles the
+		// full session lifecycle (initialize → tools/list → tools/call).
+		if isSandbox && path != PathSSE && c.Request.Method == MethodPOST {
 			if handled := g.tryHandleSandboxMCPRequest(c, proxyURL); handled {
 				return
 			}
