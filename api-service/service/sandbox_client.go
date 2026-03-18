@@ -300,11 +300,6 @@ func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
 			return t
 		}
 	}
-	if bc := env.BuildConfig; bc != nil {
-		if t, ok := bc["sandbox_template"].(string); ok && t != "" {
-			return t
-		}
-	}
 	return "base"
 }
 

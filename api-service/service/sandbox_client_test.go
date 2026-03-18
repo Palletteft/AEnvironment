@@ -24,17 +24,6 @@ func TestResolveTemplate_FromDeployConfig(t *testing.T) {
 	}
 }
 
-func TestResolveTemplate_FallbackToBuildConfig(t *testing.T) {
-	svc := newTestSandboxService()
-	env := &backend.Env{
-		DeployConfig: map[string]interface{}{},
-		BuildConfig:  map[string]interface{}{"sandbox_template": "build-tpl"},
-	}
-	if got := svc.resolveTemplate(env); got != "build-tpl" {
-		t.Errorf("expected 'build-tpl', got %q", got)
-	}
-}
-
 func TestResolveTemplate_Default(t *testing.T) {
 	svc := newTestSandboxService()
 	env := &backend.Env{}
@@ -43,14 +32,14 @@ func TestResolveTemplate_Default(t *testing.T) {
 	}
 }
 
-func TestResolveTemplate_DeployConfigTakesPrecedence(t *testing.T) {
+func TestResolveTemplate_IgnoresBuildConfig(t *testing.T) {
 	svc := newTestSandboxService()
 	env := &backend.Env{
-		DeployConfig: map[string]interface{}{"sandbox_template": "deploy-tpl"},
+		DeployConfig: map[string]interface{}{},
 		BuildConfig:  map[string]interface{}{"sandbox_template": "build-tpl"},
 	}
-	if got := svc.resolveTemplate(env); got != "deploy-tpl" {
-		t.Errorf("expected 'deploy-tpl', got %q", got)
+	if got := svc.resolveTemplate(env); got != "base" {
+		t.Errorf("expected 'base' (BuildConfig should be ignored), got %q", got)
 	}
 }
 

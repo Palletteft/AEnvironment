@@ -2,7 +2,7 @@
 	"info": {
 		"_postman_id": "sandbox-hello-python-e2e",
 		"name": "Sandbox Hello Python E2E",
-		"description": "E2E 测试：使用 sandbox 基础镜像创建环境，运行 Python hello world\n\n前置条件：\n1. api-service 以 sandbox 模式启动\n2. envhub 中已注册 hello-python@1.0.0 环境（BuildConfig.sandbox_template=base）\n\n使用 Collection Runner 按顺序执行",
+		"description": "E2E 测试：使用 sandbox 基础镜像创建环境，运行 Python hello world\n\n前置条件：\n1. api-service 以 sandbox 模式启动\n2. envhub 中已注册 hello-python@1.0.0 环境（DeployConfig.sandbox_template=base）\n\n使用 Collection Runner 按顺序执行",
 		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 	},
 	"variable": [
