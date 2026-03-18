@@ -47,6 +47,10 @@ var migrations = []struct {
 		name: "drop deploy_type column from env_environment",
 		sql:  `ALTER TABLE env_environment DROP COLUMN deploy_type`,
 	},
+	{
+		name: "drop test_config column from env_environment",
+		sql:  `ALTER TABLE env_environment DROP COLUMN test_config`,
+	},
 }
 
 func main() {
@@ -149,6 +153,7 @@ func connectDB(cfg *DatabaseConfig) *gorm.DB {
 
 // isAlreadyAppliedError returns true for MySQL errors that indicate
 // the migration was already applied (idempotent):
+//   - 1054: Unknown column (AFTER reference column already dropped by a later migration)
 //   - 1060: Duplicate column name (ADD COLUMN already done)
 //   - 1091: Can't DROP ... check that column/key exists (DROP already done)
 func isAlreadyAppliedError(err error) bool {
@@ -156,7 +161,8 @@ func isAlreadyAppliedError(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return contains(msg, "1060") || contains(msg, "Duplicate column name") ||
+	return contains(msg, "1054") || contains(msg, "Unknown column") ||
+		contains(msg, "1060") || contains(msg, "Duplicate column name") ||
 		contains(msg, "1091") || contains(msg, "check that column/key exists")
 }
 

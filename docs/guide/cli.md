@@ -129,9 +129,6 @@ my-project/
   "buildConfig": {
     "dockerfile": "./Dockerfile"
   },
-  "testConfig": {
-    "script": ""
-  },
   "deployConfig": {
     "cpu": "1",
     "memory": "2Gi",
@@ -791,9 +788,6 @@ aenv get search-env --format json
   ],
   "build_config": {
     "dockerfile": "./Dockerfile"
-  },
-  "test_config": {
-    "script": "pytest xxx"
   },
   "deploy_config": {
     "cpu": "1C",

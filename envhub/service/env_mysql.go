@@ -98,13 +98,6 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 		}
 		entity.BuildConfig = b
 	}
-	if len(env.TestConfig) > 0 {
-		b, err := json.Marshal(env.TestConfig)
-		if err != nil {
-			return nil, fmt.Errorf("marshal test_config: %w", err)
-		}
-		entity.TestConfig = b
-	}
 	if len(env.DeployConfig) > 0 {
 		b, err := json.Marshal(env.DeployConfig)
 		if err != nil {
@@ -162,11 +155,6 @@ func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 	if len(entity.BuildConfig) > 0 {
 		if err := json.Unmarshal(entity.BuildConfig, &env.BuildConfig); err != nil {
 			return nil, fmt.Errorf("unmarshal build_config: %w", err)
-		}
-	}
-	if len(entity.TestConfig) > 0 {
-		if err := json.Unmarshal(entity.TestConfig, &env.TestConfig); err != nil {
-			return nil, fmt.Errorf("unmarshal test_config: %w", err)
 		}
 	}
 	if len(entity.DeployConfig) > 0 {
@@ -246,7 +234,6 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 			"tags":             entity.Tags,
 			"artifacts":        entity.Artifacts,
 			"build_config":     entity.BuildConfig,
-			"test_config":      entity.TestConfig,
 			"deploy_config":    entity.DeployConfig,
 			"tools":            entity.Tools,
 			"status":           entity.Status,

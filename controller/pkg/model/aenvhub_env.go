@@ -101,7 +101,6 @@ type AEnvHubEnv struct {
 	Status       EnvStatus              `json:"status"`       // Status
 	Artifacts    []Artifact             `json:"artifacts"`    // Artifact information list
 	BuildConfig  map[string]interface{} `json:"build_config"` // Build configuration
-	TestConfig   map[string]interface{} `json:"test_config"`  // Test configuration
 	DeployConfig map[string]interface{} `json:"deployConfig"` // Deployment configuration
 	CreatedAt    time.Time              `json:"created_at,omitempty"`
 	UpdatedAt    time.Time              `json:"updated_at,omitempty"`
@@ -119,7 +118,6 @@ func NewEnv(id, name, description, version, codeURL string) *AEnvHubEnv {
 		Status:       EnvStatusPending,
 		Artifacts:    make([]Artifact, 0),
 		BuildConfig:  make(map[string]interface{}),
-		TestConfig:   make(map[string]interface{}),
 		DeployConfig: make(map[string]interface{}),
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
@@ -137,10 +135,6 @@ func (e *AEnvHubEnv) AddArtifact(artifact Artifact) {
 
 func (e *AEnvHubEnv) SetBuildConfig(key string, value interface{}) {
 	e.BuildConfig[key] = value
-}
-
-func (e *AEnvHubEnv) SetTestConfig(key string, value interface{}) {
-	e.TestConfig[key] = value
 }
 
 func (e *AEnvHubEnv) SetDeployConfig(key string, value interface{}) {

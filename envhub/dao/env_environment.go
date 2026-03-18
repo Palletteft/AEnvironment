@@ -81,7 +81,6 @@ type EnvEnvironment struct {
 	Tags            JSONBytes `gorm:"column:tags;type:json" json:"tags"`
 	Artifacts       JSONBytes `gorm:"column:artifacts;type:json" json:"artifacts"`
 	BuildConfig     JSONBytes `gorm:"column:build_config;type:json" json:"build_config"`
-	TestConfig      JSONBytes `gorm:"column:test_config;type:json" json:"test_config"`
 	DeployConfig    JSONBytes `gorm:"column:deploy_config;type:json" json:"deploy_config"`
 	Tools           JSONBytes `gorm:"column:tools;type:json" json:"tools"`
 	Status          string    `gorm:"column:status;size:32;not null;default:Init" json:"status"`

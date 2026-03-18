@@ -134,7 +134,6 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 		Backend      string                 `json:"backend"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
-		TestConfig   map[string]interface{} `json:"testConfig"`
 		DeployConfig map[string]interface{} `json:"deployConfig"`
 		Artifacts    []models.Artifact      `json:"artifacts"`
 		Status       string                 `json:"status"`
@@ -173,7 +172,6 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 	}
 	env.Tags = req.Tags
 	env.BuildConfig = req.BuildConfig
-	env.TestConfig = req.TestConfig
 	env.DeployConfig = req.DeployConfig
 	env.Status = status
 	env.CodeURL = req.CodeUrl
@@ -231,7 +229,6 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		Backend      string                 `json:"backend"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
-		TestConfig   map[string]interface{} `json:"testConfig"`
 		DeployConfig map[string]interface{} `json:"deployConfig"`
 		Artifacts    []models.Artifact      `json:"artifacts"`
 		Status       string                 `json:"status"`
@@ -255,9 +252,6 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	}
 	if req.BuildConfig != nil {
 		env.BuildConfig = req.BuildConfig
-	}
-	if req.TestConfig != nil {
-		env.TestConfig = req.TestConfig
 	}
 	if req.DeployConfig != nil {
 		env.DeployConfig = req.DeployConfig

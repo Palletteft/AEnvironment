@@ -24,9 +24,6 @@ Each environment project contains a core configuration file: `config.json`
     "dockerfile": "./Dockerfile",
     "context": "."
   },
-  "testConfig": {
-    "script": ""
-  },
   "deployConfig": {
     "cpu": "1",
     "memory": "2Gi",
@@ -59,7 +56,6 @@ Each environment project contains a core configuration file: `config.json`
 | `codeUrl` | string | No | URL or path to the environment source code (e.g., OSS path, Git URL) |
 | `artifacts` | object[] | No | Build artifacts list |
 | `buildConfig` | object | Yes | Build configuration |
-| `testConfig` | object | No | Test configuration |
 | `deployConfig` | object | Yes | Deployment configuration |
 
 #### Build Artifacts

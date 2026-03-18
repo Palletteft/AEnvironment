@@ -19,7 +19,6 @@ CREATE TABLE IF NOT EXISTS env_environment (
 
     -- Configuration
     build_config JSON DEFAULT NULL COMMENT '构建配置',
-    test_config JSON DEFAULT NULL COMMENT '测试配置',
     deploy_config JSON DEFAULT NULL COMMENT '部署配置',
 
     -- Capabilities / Actions
