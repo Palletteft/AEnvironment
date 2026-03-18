@@ -73,9 +73,6 @@ func TestNewEnv(t *testing.T) {
 	if env.Description != "desc" || env.CodeURL != "https://git.example.com" {
 		t.Errorf("meta: description=%s code_url=%s", env.Description, env.CodeURL)
 	}
-	if env.DeployType != "docker" {
-		t.Errorf("deploy_type=%s", env.DeployType)
-	}
 	if env.Status != EnvStatusPending {
 		t.Errorf("status=%v", env.Status)
 	}

@@ -53,7 +53,7 @@
       "name": "prod",
       "version": "2.0.0",
       "versions": ["2.0.0", "1.0.0"],
-      "deploy_type": "docker",
+      "backend": "sandbox",
       "owner": "",
       "description": "",
       "tags": ["production"],
@@ -111,7 +111,7 @@ GET /env/list?cursor=prod&pageSize=10
         "name": "prod",
         "version": "2.0.0",
         "versions": ["2.0.0", "1.0.0"],
-        "deploy_type": "docker",
+        "backend": "sandbox",
         "tags": ["production"],
         "status": 8,
         ...
@@ -250,7 +250,7 @@ GET /env/prod
     "name": "prod",
     "version": "2.0.0",
     "versions": ["2.0.0", "1.0.0"],
-    "deploy_type": "docker",
+    "backend": "sandbox",
     "owner": "",
     "description": "",
     "tags": ["production"],
@@ -295,7 +295,7 @@ GET /env/prod/1.0.0
     "name": "prod",
     "version": "1.0.0",
     "versions": ["2.0.0", "1.0.0"],
-    "deploy_type": "docker",
+    "backend": "sandbox",
     "owner": "",
     "description": "",
     "tags": ["production"],
@@ -585,7 +585,7 @@ GET /pipeline/file?s3_path=s3://pipeline_code/myenv/v1&file_path=main.py
 | id | string | 逻辑标识，格式 `name-version` |
 | name | string | 环境名称 |
 | version | string | 版本号 |
-| deploy_type | string | 部署类型，如 docker/k8s |
+| backend | string | 后端容器类型: sandbox / k8s / standard / faas / local |
 | owner | string | 所有者 |
 | description | string | 描述 |
 | tags | []string | 标签 |

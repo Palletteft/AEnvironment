@@ -6,7 +6,6 @@ CREATE TABLE IF NOT EXISTS env_environment (
     id BIGINT(20) NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '环境唯一ID',
     name VARCHAR(256) NOT NULL COMMENT '环境名称',
     version VARCHAR(64) NOT NULL COMMENT '环境语义版本',
-    deploy_type VARCHAR(64) NOT NULL DEFAULT 'docker' COMMENT '部署类型，例如 docker / k8s / firecracker / local',
     backend VARCHAR(32) NOT NULL DEFAULT 'sandbox' COMMENT '后端容器类型: sandbox / k8s / standard / faas / local',
     owner VARCHAR(64) NOT NULL DEFAULT '' COMMENT '环境所有者',
 
@@ -36,7 +35,6 @@ CREATE TABLE IF NOT EXISTS env_environment (
 
     -- Indexes
     UNIQUE KEY uk_name_version (name, version),
-    INDEX idx_deploy_type (deploy_type),
     INDEX idx_status (status),
     INDEX idx_owner (owner)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AEnv 环境注册表';

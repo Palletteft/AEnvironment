@@ -63,7 +63,6 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 	entity := &dao.EnvEnvironment{
 		Name:            name,
 		Version:         version,
-		DeployType:      env.DeployType,
 		Backend:         backend,
 		Owner:           env.Owner,
 		Status:          models.EnvStatusNameByStatus(env.Status),
@@ -135,7 +134,6 @@ func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 		ID:         key,
 		Name:       entity.Name,
 		Version:    entity.Version,
-		DeployType: entity.DeployType,
 		Backend:    backend,
 		Owner:      entity.Owner,
 		Status:     models.EnvStatusByName(entity.Status),
@@ -241,7 +239,6 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 	result := database.Model(&dao.EnvEnvironment{}).
 		Where("name = ? AND version = ? AND resource_version = ?", name, version, resourceVersion).
 		Updates(map[string]interface{}{
-			"deploy_type":      entity.DeployType,
 			"backend":          entity.Backend,
 			"owner":            entity.Owner,
 			"description":      entity.Description,

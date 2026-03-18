@@ -43,6 +43,10 @@ var migrations = []struct {
 			COMMENT '后端容器类型: sandbox / k8s / standard / faas / local'
 			AFTER deploy_type`,
 	},
+	{
+		name: "drop deploy_type column from env_environment",
+		sql:  `ALTER TABLE env_environment DROP COLUMN deploy_type`,
+	},
 }
 
 func main() {
@@ -77,8 +81,8 @@ func main() {
 	for i, m := range migrations {
 		log.Printf("[%d/%d] running: %s", i+1, len(migrations), m.name)
 		if err := db.Exec(m.sql).Error; err != nil {
-			if isDuplicateColumnError(err) {
-				log.Printf("[%d/%d] skipped (column already exists)", i+1, len(migrations))
+			if isAlreadyAppliedError(err) {
+				log.Printf("[%d/%d] skipped (already applied)", i+1, len(migrations))
 			} else {
 				log.Fatalf("[%d/%d] FAILED: %v", i+1, len(migrations), err)
 			}
@@ -143,8 +147,17 @@ func connectDB(cfg *DatabaseConfig) *gorm.DB {
 	return db
 }
 
-func isDuplicateColumnError(err error) bool {
-	return err != nil && (contains(err.Error(), "Duplicate column name") || contains(err.Error(), "1060"))
+// isAlreadyAppliedError returns true for MySQL errors that indicate
+// the migration was already applied (idempotent):
+//   - 1060: Duplicate column name (ADD COLUMN already done)
+//   - 1091: Can't DROP ... check that column/key exists (DROP already done)
+func isAlreadyAppliedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return contains(msg, "1060") || contains(msg, "Duplicate column name") ||
+		contains(msg, "1091") || contains(msg, "check that column/key exists")
 }
 
 func contains(s, substr string) bool {

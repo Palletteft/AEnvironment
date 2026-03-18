@@ -97,7 +97,6 @@ type Artifact struct {
 type Env struct {
 	ID           string                 `json:"id"`              // Identifier id (logical key: name-version)
 	Name         string                 `json:"name"`            // Environment name
-	DeployType   string                 `json:"deploy_type"`     // 部署类型，例如 docker / k8s / firecracker / local
 	Backend      string                 `json:"backend"`         // 后端容器类型: sandbox / k8s / standard / faas / local
 	Owner        string                 `json:"owner"`           // 环境所有者
 	Description  string                 `json:"description"`     // Environment description
@@ -119,7 +118,6 @@ func NewEnv(id, name, description, version, codeURL string) *Env {
 	return &Env{
 		ID:           id,
 		Name:         name,
-		DeployType:   "docker",
 		Backend:      "sandbox",
 		Owner:        "",
 		Description:  description,
