@@ -7,7 +7,7 @@ Usage:
     #    ./api-service
     #
     # 2. Make sure envhub has a "hello-python" env registered with:
-    #    - BuildConfig.sandbox_template = "base"
+    #    - DeployConfig.sandbox_template = "base"
     #    - DeployConfig.sandbox_capabilities = ["commands", "filesystem"]
     #
     # 3. Run this script:

@@ -87,9 +87,6 @@ Edit `config.json` to customize your environment:
     "buildConfig": {
         "dockerfile": "./Dockerfile"
     },
-    "testConfig": {
-        "script": "pytest xxx"
-    },
     "deployConfig": {
         "cpu": "1",
         "memory": "2G",

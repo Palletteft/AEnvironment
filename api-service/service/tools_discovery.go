@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	backend "envhub/models"
@@ -26,11 +27,14 @@ func NewToolsDiscoveryService(serviceRegistry *EnvInstanceServiceRegistry, backe
 	}
 }
 
-// DiscoverAndUpdateTools runs in a goroutine: create instance -> list_tools -> update envhub -> delete instance.
-// It also merges sandbox builtin tools based on the environment's sandbox_capabilities.
+// DiscoverAndUpdateTools runs in a goroutine: create instance -> health check ->
+// list_tools -> update envhub -> delete instance.
+// It drives the env status: Creating -> Ready (or Failed).
 func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	envKey := fmt.Sprintf("%s-%s", env.Name, env.Version)
 	log.Infof("tools discovery [%s]: start", envKey)
+
+	s.setStatus(env, "Creating")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -38,6 +42,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	instanceService, err := s.serviceRegistry.Get(env.Backend)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: unsupported backend %q: %v", envKey, env.Backend, err)
+		s.setStatus(env, "Failed")
 		return
 	}
 
@@ -45,6 +50,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	instance, err := instanceService.CreateEnvInstance(env)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to create instance: %v", envKey, err)
+		s.setStatus(env, "Failed")
 		return
 	}
 	log.Infof("tools discovery [%s]: instance created, id=%s ip=%s port=%s", envKey, instance.ID, instance.IP, instance.Port)
@@ -60,13 +66,27 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 
 	// For sandbox mode, use McpURL if available; otherwise build from IP:Port
 	mcpURL := ""
+	healthURL := ""
 	if instance.McpURL != "" {
 		mcpURL = instance.McpURL
 	} else {
-		mcpURL = fmt.Sprintf("http://%s:%s/mcp", instance.IP, instance.Port)
+		base := fmt.Sprintf("http://%s:%s", instance.IP, instance.Port)
+		mcpURL = base + "/mcp"
+		healthURL = base + "/health"
 	}
-	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
 
+	// Wait for the container to become healthy before calling MCP
+	if healthURL != "" {
+		log.Infof("tools discovery [%s]: waiting for health check at %s", envKey, healthURL)
+		if err := waitForHealthy(ctx, healthURL, 90*time.Second); err != nil {
+			log.Warnf("tools discovery [%s]: health check timed out: %v", envKey, err)
+			s.setStatus(env, "Failed")
+			return
+		}
+		log.Infof("tools discovery [%s]: instance is healthy", envKey)
+	}
+
+	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
 	customTools, err := listMCPTools(ctx, mcpURL)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
@@ -92,8 +112,11 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	log.Infof("tools discovery [%s]: updating envhub with %d total tools", envKey, len(allTools))
 	if err := s.backendClient.UpdateEnvTools(env.Name, env.Version, allTools); err != nil {
 		log.Warnf("tools discovery [%s]: failed to update envhub: %v", envKey, err)
+		s.setStatus(env, "Failed")
 		return
 	}
+
+	s.setStatus(env, "Ready")
 
 	toolNames := make([]string, len(allTools))
 	for i, t := range allTools {
@@ -102,27 +125,63 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	log.Infof("tools discovery [%s]: done, tools=%v", envKey, toolNames)
 }
 
+func (s *ToolsDiscoveryService) setStatus(env *backend.Env, status string) {
+	if err := s.backendClient.UpdateEnvStatus(env.Name, env.Version, status); err != nil {
+		log.Warnf("tools discovery [%s-%s]: failed to update status to %s: %v",
+			env.Name, env.Version, status, err)
+	}
+}
+
 func getSandboxTemplate(env *backend.Env) string {
 	if dc := env.DeployConfig; dc != nil {
 		if t, ok := dc["sandbox_template"].(string); ok {
 			return t
 		}
 	}
-	if bc := env.BuildConfig; bc != nil {
-		if t, ok := bc["sandbox_template"].(string); ok {
-			return t
-		}
-	}
 	return ""
 }
 
+// waitForHealthy polls the health endpoint until it returns 200 or the timeout expires.
+func waitForHealthy(ctx context.Context, healthURL string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+
+	for attempt := 0; ; attempt++ {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("health check timed out after %s", timeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		resp, err := httpClient.Get(healthURL)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+
+		wait := 3 * time.Second
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
 // listMCPTools connects to the MCP server, initializes the session, and returns all tools.
-// Retries up to 5 times with increasing delays to wait for the container to be ready.
+// Retries up to 3 times (health check should have already ensured readiness).
 func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
+	const maxRetries = 3
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
-			wait := time.Duration(attempt*5) * time.Second
+			wait := time.Duration(attempt*3) * time.Second
 			log.Debugf("tools discovery: retry attempt %d, waiting %s before next try", attempt+1, wait)
 			select {
 			case <-ctx.Done():
@@ -134,12 +193,12 @@ func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
 		tools, err := doListTools(ctx, mcpURL)
 		if err != nil {
 			lastErr = err
-			log.Debugf("tools discovery: attempt %d/%d failed: %v", attempt+1, 5, err)
+			log.Debugf("tools discovery: attempt %d/%d failed: %v", attempt+1, maxRetries, err)
 			continue
 		}
 		return tools, nil
 	}
-	return nil, fmt.Errorf("all retries failed: %w", lastErr)
+	return nil, fmt.Errorf("all %d retries failed: %w", maxRetries, lastErr)
 }
 
 func doListTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {

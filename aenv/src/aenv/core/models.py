@@ -66,7 +66,6 @@ class Env(BaseModel):
     status: int
     artifacts: Optional[List[Dict[str, str]]] = None
     build_config: Optional[Dict] = None
-    test_config: Optional[Dict] = None
     deploy_config: Optional[Dict] = None
     created_at: datetime
     updated_at: datetime

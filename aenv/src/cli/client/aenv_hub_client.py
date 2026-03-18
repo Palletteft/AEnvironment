@@ -258,7 +258,6 @@ class AEnvHubClient:
             "version": "0.0.1",
             "tags": ["swe", "python", "linux"],
             "buildConfig": {"dockerfile": "./Dockerfile"},
-            "testConfig": {"script": "pytest xxx"},
             "deployConfig": {"cpu": "1C", "memory": "2G", "os": "linux"},
             "status": "Ready",
             "codeUrl": "oss://xxx",  # Code file

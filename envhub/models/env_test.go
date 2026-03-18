@@ -73,9 +73,6 @@ func TestNewEnv(t *testing.T) {
 	if env.Description != "desc" || env.CodeURL != "https://git.example.com" {
 		t.Errorf("meta: description=%s code_url=%s", env.Description, env.CodeURL)
 	}
-	if env.DeployType != "docker" {
-		t.Errorf("deploy_type=%s", env.DeployType)
-	}
 	if env.Status != EnvStatusPending {
 		t.Errorf("status=%v", env.Status)
 	}
@@ -85,7 +82,7 @@ func TestNewEnv(t *testing.T) {
 	if env.Artifacts == nil || len(env.Artifacts) != 0 {
 		t.Errorf("artifacts=%v", env.Artifacts)
 	}
-	if env.BuildConfig == nil || env.TestConfig == nil || env.DeployConfig == nil {
+	if env.BuildConfig == nil || env.DeployConfig == nil {
 		t.Error("config maps should be non-nil")
 	}
 }
@@ -103,17 +100,12 @@ func TestEnv_AddTag_AddArtifact(t *testing.T) {
 	}
 }
 
-func TestEnv_SetBuildConfig_SetTestConfig_SetDeployConfig(t *testing.T) {
+func TestEnv_SetBuildConfig_SetDeployConfig(t *testing.T) {
 	env := NewEnv("k", "n", "", "v", "")
 	env.SetBuildConfig("type", "docker")
-	env.SetTestConfig("timeout", 60)
 	env.SetDeployConfig("memory", "2G")
 	if env.BuildConfig["type"] != "docker" {
 		t.Errorf("build_config=%v", env.BuildConfig)
-	}
-	// SetTestConfig stores int 60, not float64 (JSON unmarshal uses float64)
-	if env.TestConfig["timeout"] != 60 {
-		t.Errorf("test_config=%v", env.TestConfig)
 	}
 	if env.DeployConfig["memory"] != "2G" {
 		t.Errorf("deploy_config=%v", env.DeployConfig)

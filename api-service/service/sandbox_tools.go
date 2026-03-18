@@ -138,11 +138,12 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 }
 
 // sandboxEntry holds a dispatcher, builtin tool definitions, the accessible MCP URL,
-// and tunnel routing headers for an instance.
+// tunnel routing headers, and the MCP gateway token for an instance.
 type sandboxEntry struct {
 	dispatcher    *SandboxToolDispatcher
 	builtinTools  []mcp.Tool
 	mcpURL        string
+	mcpToken      string
 	tunnelHeaders map[string]string // X-Access-Token, X-Sandbox-ID, X-Sandbox-Port
 }
 
@@ -163,7 +164,7 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 	}
 }
 
-func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string, tunnelHeaders map[string]string) {
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string, tunnelHeaders map[string]string, mcpToken string) {
 	mcpHeaders := make(map[string]string, len(tunnelHeaders))
 	for k, v := range tunnelHeaders {
 		mcpHeaders[k] = v
@@ -176,6 +177,7 @@ func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabil
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		mcpURL:        mcpURL,
+		mcpToken:      mcpToken,
 		tunnelHeaders: mcpHeaders,
 	}
 }
@@ -214,10 +216,16 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	}
 	mcpHeaders["X-Sandbox-Port"] = fmt.Sprintf("%d", sandbox.McpPort)
 
+	mcpToken := ""
+	if token, err := sb.GetMcpToken(ctx); err == nil {
+		mcpToken = token
+	}
+
 	entry := &sandboxEntry{
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		mcpURL:        info.McpURL,
+		mcpToken:      mcpToken,
 		tunnelHeaders: mcpHeaders,
 	}
 
@@ -269,6 +277,13 @@ func (r *SandboxRegistry) GetTunnelHeaders(sandboxID string) map[string]string {
 		return entry.tunnelHeaders
 	}
 	return nil
+}
+
+func (r *SandboxRegistry) GetMcpToken(sandboxID string) string {
+	if entry := r.getEntry(sandboxID); entry != nil {
+		return entry.mcpToken
+	}
+	return ""
 }
 
 // SandboxToolDispatcher routes call_tool requests to the sandbox SDK.

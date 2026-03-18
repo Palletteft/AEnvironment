@@ -12,6 +12,7 @@ import (
 	backend "envhub/models"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -136,13 +137,17 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		log.Warnf("failed to persist sandbox metadata to store: %v", err)
 	}
 
-	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders)
-
 	mcpToken := ""
-	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil {
+	if token, tokenErr := sb.GetMcpToken(ctx); tokenErr == nil && token != "" {
 		mcpToken = token
+	} else {
+		// MCP gateway requires a token but setupMcp was not called (no mcp_servers config).
+		// Initialize the token manually so we can proxy requests to the gateway.
+		mcpToken = s.initMcpGatewayToken(ctx, sb, sandboxID)
 	}
+
+	capabilities := GetCapabilitiesForTemplate(template)
+	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders, mcpToken)
 
 	instance := models.NewEnvInstanceWithStatus(
 		sandboxID,
@@ -270,14 +275,28 @@ func (s *SandboxEnvInstanceService) Cleanup() error {
 	return nil
 }
 
+// initMcpGatewayToken generates a token and sets it in the sandbox's MCP gateway
+// via command. This is needed when setupMcp was not called by the SDK (no mcp_servers
+// config), but the gateway still requires authentication.
+func (s *SandboxEnvInstanceService) initMcpGatewayToken(ctx context.Context, sb sandbox.Sandbox, sandboxID string) string {
+	token := uuid.New().String()
+	cmd := fmt.Sprintf("mcp-gateway gateway set-token %s", token)
+	res, err := sb.Commands().Run(ctx, cmd, sandbox.CommandRunOpts{User: "user"})
+	if err != nil {
+		log.Warnf("failed to set MCP gateway token for sandbox %s: %v", sandboxID, err)
+		return ""
+	}
+	if res.ExitCode != 0 {
+		log.Warnf("mcp-gateway set-token failed for sandbox %s (exit=%d): %s", sandboxID, res.ExitCode, res.Stderr)
+		return ""
+	}
+	log.Infof("MCP gateway token initialized for sandbox %s", sandboxID)
+	return token
+}
+
 func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
 	if dc := env.DeployConfig; dc != nil {
 		if t, ok := dc["sandbox_template"].(string); ok && t != "" {
-			return t
-		}
-	}
-	if bc := env.BuildConfig; bc != nil {
-		if t, ok := bc["sandbox_template"].(string); ok && t != "" {
 			return t
 		}
 	}

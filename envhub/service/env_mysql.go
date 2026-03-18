@@ -63,7 +63,6 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 	entity := &dao.EnvEnvironment{
 		Name:            name,
 		Version:         version,
-		DeployType:      env.DeployType,
 		Backend:         backend,
 		Owner:           env.Owner,
 		Status:          models.EnvStatusNameByStatus(env.Status),
@@ -99,13 +98,6 @@ func envToEntity(key string, env *models.Env, resourceVersion int64) (*dao.EnvEn
 		}
 		entity.BuildConfig = b
 	}
-	if len(env.TestConfig) > 0 {
-		b, err := json.Marshal(env.TestConfig)
-		if err != nil {
-			return nil, fmt.Errorf("marshal test_config: %w", err)
-		}
-		entity.TestConfig = b
-	}
 	if len(env.DeployConfig) > 0 {
 		b, err := json.Marshal(env.DeployConfig)
 		if err != nil {
@@ -135,7 +127,6 @@ func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 		ID:         key,
 		Name:       entity.Name,
 		Version:    entity.Version,
-		DeployType: entity.DeployType,
 		Backend:    backend,
 		Owner:      entity.Owner,
 		Status:     models.EnvStatusByName(entity.Status),
@@ -164,11 +155,6 @@ func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 	if len(entity.BuildConfig) > 0 {
 		if err := json.Unmarshal(entity.BuildConfig, &env.BuildConfig); err != nil {
 			return nil, fmt.Errorf("unmarshal build_config: %w", err)
-		}
-	}
-	if len(entity.TestConfig) > 0 {
-		if err := json.Unmarshal(entity.TestConfig, &env.TestConfig); err != nil {
-			return nil, fmt.Errorf("unmarshal test_config: %w", err)
 		}
 	}
 	if len(entity.DeployConfig) > 0 {
@@ -241,7 +227,6 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 	result := database.Model(&dao.EnvEnvironment{}).
 		Where("name = ? AND version = ? AND resource_version = ?", name, version, resourceVersion).
 		Updates(map[string]interface{}{
-			"deploy_type":      entity.DeployType,
 			"backend":          entity.Backend,
 			"owner":            entity.Owner,
 			"description":      entity.Description,
@@ -249,7 +234,6 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 			"tags":             entity.Tags,
 			"artifacts":        entity.Artifacts,
 			"build_config":     entity.BuildConfig,
-			"test_config":      entity.TestConfig,
 			"deploy_config":    entity.DeployConfig,
 			"tools":            entity.Tools,
 			"status":           entity.Status,

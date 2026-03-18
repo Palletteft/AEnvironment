@@ -97,7 +97,6 @@ type Artifact struct {
 type Env struct {
 	ID           string                 `json:"id"`              // Identifier id (logical key: name-version)
 	Name         string                 `json:"name"`            // Environment name
-	DeployType   string                 `json:"deploy_type"`     // 部署类型，例如 docker / k8s / firecracker / local
 	Backend      string                 `json:"backend"`         // 后端容器类型: sandbox / k8s / standard / faas / local
 	Owner        string                 `json:"owner"`           // 环境所有者
 	Description  string                 `json:"description"`     // Environment description
@@ -107,7 +106,6 @@ type Env struct {
 	Status       EnvStatus              `json:"status"`          // Status
 	Artifacts    []Artifact             `json:"artifacts"`       // Artifact information list
 	BuildConfig  map[string]interface{} `json:"build_config"`    // Build configuration
-	TestConfig   map[string]interface{} `json:"test_config"`     // Test configuration
 	DeployConfig map[string]interface{} `json:"deploy_config"`   // Deploy configuration
 	Tools        []mcp.Tool             `json:"tools,omitempty"` // 环境可执行工具声明
 	CreatedAt    time.Time              `json:"created_at,omitempty"`
@@ -119,7 +117,6 @@ func NewEnv(id, name, description, version, codeURL string) *Env {
 	return &Env{
 		ID:           id,
 		Name:         name,
-		DeployType:   "docker",
 		Backend:      "sandbox",
 		Owner:        "",
 		Description:  description,
@@ -129,7 +126,6 @@ func NewEnv(id, name, description, version, codeURL string) *Env {
 		Status:       EnvStatusPending,
 		Artifacts:    make([]Artifact, 0),
 		BuildConfig:  make(map[string]interface{}),
-		TestConfig:   make(map[string]interface{}),
 		DeployConfig: make(map[string]interface{}),
 		Tools:        nil,
 		CreatedAt:    time.Now(),
@@ -148,10 +144,6 @@ func (e *Env) AddArtifact(artifact Artifact) {
 
 func (e *Env) SetBuildConfig(key string, value interface{}) {
 	e.BuildConfig[key] = value
-}
-
-func (e *Env) SetTestConfig(key string, value interface{}) {
-	e.TestConfig[key] = value
 }
 
 func (e *Env) SetDeployConfig(key string, value interface{}) {
@@ -177,7 +169,6 @@ func (e *Env) ToJSON() ([]byte, error) {
 	}
 	envMap["codeUrl"] = e.CodeURL
 	envMap["buildConfig"] = e.BuildConfig
-	envMap["testConfig"] = e.TestConfig
 	envMap["deployConfig"] = e.DeployConfig
 	envMap["createdAt"] = e.CreatedAt
 	envMap["updatedAt"] = e.UpdatedAt
@@ -199,9 +190,6 @@ func (e *Env) FromJSON(data []byte) error {
 	}
 	if e.BuildConfig == nil && envMap["buildConfig"] != nil {
 		e.BuildConfig = envMap["buildConfig"].(map[string]interface{})
-	}
-	if e.TestConfig == nil && envMap["testConfig"] != nil {
-		e.TestConfig = envMap["testConfig"].(map[string]interface{})
 	}
 	if e.DeployConfig == nil && envMap["deployConfig"] != nil {
 		e.DeployConfig = envMap["deployConfig"].(map[string]interface{})

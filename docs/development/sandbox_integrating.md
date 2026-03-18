@@ -85,9 +85,6 @@ Your sandbox service must expose the following endpoints:
     "image": "python:3.9-rl",
     "timeout": 600
   },
-  "test_config": {
-    "command": "pytest tests/"
-  },
   "deploy_config": {
     "replicas": 1,
     "resources": {
@@ -350,9 +347,6 @@ log.Fatalf("unsupported schedule type: %v", scheduleType)
   "code_url": "https://github.com/org/repo.git",
   "build_config": {
     "image": "python:3.9"
-  },
-  "test_config": {
-    "command": "make test"
   },
   "deploy_config": {
     "cpu": "2",

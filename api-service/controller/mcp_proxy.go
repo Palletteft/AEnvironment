@@ -20,12 +20,15 @@ import (
 	"api-service/constants"
 	"api-service/service"
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -74,48 +77,48 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
 
-	// For sandbox instances, override proxyURL and inject tunnel routing headers
-	// BEFORE any routing (including health check), so that:
-	// 1. Health check proxies to the real sandbox, not back to the gateway
-	// 2. All MCP requests carry the tunnel headers needed for routing
+	// Determine once whether this instance is a sandbox to avoid repeated
+	// registry lookups (each getEntry call may hit Redis for non-sandbox IDs).
+	isSandbox := false
 	if g.sandboxRegistry != nil {
 		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
 			proxyURL = registeredURL
 			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
+			isSandbox = true
 		}
-		if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
-			for k, v := range tunnelHeaders {
-				c.Request.Header.Set(k, v)
+		if isSandbox {
+			if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
+				for k, v := range tunnelHeaders {
+					c.Request.Header.Set(k, v)
+				}
 			}
 		}
 	}
 
 	if path == PathHealth {
-		// For sandbox instances, the SDK already confirmed the sandbox is
-		// running when it was created. Templates without an internal MCP
-		// server (e.g. "base") have no /health endpoint, so proxying would
-		// fail with 502. Return healthy directly for registered instances.
-		if g.sandboxRegistry != nil {
-			instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
-			if g.sandboxRegistry.GetMcpURL(instanceID) != "" {
-				c.JSON(http.StatusOK, gin.H{
-					"success": true,
-					"data": gin.H{
-						"status":  "healthy",
-						"message": "sandbox instance is running",
-					},
-				})
-				return
-			}
+		if isSandbox {
+			// Templates without an internal MCP server (e.g. "base") have no
+			// /health endpoint. Return healthy directly for sandbox instances.
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"data": gin.H{
+					"status":  "healthy",
+					"message": "sandbox instance is running",
+				},
+			})
+			return
 		}
 		g.healthCheck(c)
 		return
 	}
 
 	if proxyURL != "" {
-		// For non-SSE POST requests, try to intercept sandbox-related MCP requests
-		if path != PathSSE && c.Request.Method == MethodPOST && g.sandboxRegistry != nil {
+		// Only intercept MCP protocol messages for sandbox instances.
+		// Non-sandbox backends (local, k8s, standard, faas) must have all
+		// MCP traffic proxied transparently so the container handles the
+		// full session lifecycle (initialize → tools/list → tools/call).
+		if isSandbox && path != PathSSE && c.Request.Method == MethodPOST {
 			if handled := g.tryHandleSandboxMCPRequest(c, proxyURL); handled {
 				return
 			}
@@ -164,7 +167,7 @@ func (g *MCPGateway) tryHandleSandboxMCPRequest(c *gin.Context, proxyURL string)
 	case "tools/list":
 		return g.handleSandboxToolList(c, proxyURL, body, rpcReq.ID)
 	case "tools/call":
-		return g.handleSandboxToolCall(c, rpcReq.ID, rpcReq.Params)
+		return g.handleSandboxToolCall(c, proxyURL, rpcReq.ID, body, rpcReq.Params)
 	case "ping":
 		g.respondJSONRPC(c, rpcReq.ID, map[string]interface{}{})
 		return true
@@ -196,36 +199,8 @@ func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqB
 		return false
 	}
 
-	// Proxy tools/list to the instance's MCP server to get custom tools.
-	// Forward tunnel routing headers so the request reaches the correct sandbox.
-	var customToolsRaw []json.RawMessage
-	client := &http.Client{Timeout: 10 * time.Second}
-	proxyReq, err := http.NewRequestWithContext(c.Request.Context(), "POST", proxyURL, bytes.NewReader(reqBody))
-	if err == nil {
-		proxyReq.Header.Set(HeaderContentType, ContentTypeJSON)
-		for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port", "Authorization"} {
-			if v := c.GetHeader(h); v != "" {
-				proxyReq.Header.Set(h, v)
-			}
-		}
-		resp, err := client.Do(proxyReq)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				respBody, _ := io.ReadAll(resp.Body)
-				var rpcResp struct {
-					Result struct {
-						Tools []json.RawMessage `json:"tools"`
-					} `json:"result"`
-				}
-				if json.Unmarshal(respBody, &rpcResp) == nil {
-					customToolsRaw = rpcResp.Result.Tools
-				}
-			}
-		}
-	}
+	customToolsRaw := g.proxyToolsList(c, proxyURL, reqBody, instanceID)
 
-	// Serialize builtin tools to the same JSON format
 	builtinToolsRaw := make([]json.RawMessage, 0, len(builtinTools))
 	for _, t := range builtinTools {
 		if data, err := json.Marshal(t); err == nil {
@@ -241,26 +216,152 @@ func (g *MCPGateway) handleSandboxToolList(c *gin.Context, proxyURL string, reqB
 	return true
 }
 
+// proxyToolsList establishes a full MCP session with the sandbox gateway
+// (initialize → notifications/initialized → tools/list) and returns custom tools.
+func (g *MCPGateway) proxyToolsList(c *gin.Context, proxyURL string, _ []byte, instanceID string) []json.RawMessage {
+	session := &sandboxMCPSession{
+		url:        proxyURL,
+		instanceID: instanceID,
+		mcpToken:   g.sandboxRegistry.GetMcpToken(instanceID),
+		client:     &http.Client{Timeout: 15 * time.Second},
+	}
+	for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port"} {
+		if v := c.GetHeader(h); v != "" {
+			session.tunnelHeaders = append(session.tunnelHeaders, [2]string{h, v})
+		}
+	}
+
+	ctx := c.Request.Context()
+
+	// Step 1: initialize
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"aenv-gateway-proxy","version":"1.0.0"}}}`
+	if _, err := session.send(ctx, initBody); err != nil {
+		log.Printf("[sandbox-proxy] tools/list: initialize failed for %s: %v", instanceID, err)
+		return nil
+	}
+
+	// Step 2: notifications/initialized
+	notifBody := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	if _, err := session.send(ctx, notifBody); err != nil {
+		log.Printf("[sandbox-proxy] tools/list: notifications/initialized failed for %s: %v", instanceID, err)
+	}
+
+	// Step 3: tools/list
+	toolsBody := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	data, err := session.send(ctx, toolsBody)
+	if err != nil {
+		log.Printf("[sandbox-proxy] tools/list: request failed for %s: %v", instanceID, err)
+		return nil
+	}
+
+	var rpcResp struct {
+		Result struct {
+			Tools []json.RawMessage `json:"tools"`
+		} `json:"result"`
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &rpcResp); err != nil {
+		log.Printf("[sandbox-proxy] tools/list: failed to parse response for %s: %v (body=%s)", instanceID, err, truncate(string(data), 500))
+		return nil
+	}
+	if rpcResp.Error != nil {
+		log.Printf("[sandbox-proxy] tools/list: RPC error for %s: [%d] %s", instanceID, rpcResp.Error.Code, rpcResp.Error.Message)
+		return nil
+	}
+
+	log.Printf("[sandbox-proxy] tools/list: got %d custom tools from %s", len(rpcResp.Result.Tools), instanceID)
+	return rpcResp.Result.Tools
+}
+
+// sandboxMCPSession holds state for a short-lived MCP session with a sandbox gateway.
+type sandboxMCPSession struct {
+	url           string
+	instanceID    string
+	mcpToken      string
+	sessionID     string
+	tunnelHeaders [][2]string
+	client        *http.Client
+}
+
+// send sends a JSON-RPC request and returns the parsed JSON-RPC response body.
+// It handles SSE responses and manages the Mcp-Session-Id header.
+func (s *sandboxMCPSession) send(ctx context.Context, body string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", s.url, strings.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	req.Header.Set(HeaderContentType, ContentTypeJSON)
+	req.Header.Set(HeaderAccept, "application/json, text/event-stream")
+	for _, h := range s.tunnelHeaders {
+		req.Header.Set(h[0], h[1])
+	}
+	if s.mcpToken != "" {
+		req.Header.Set("Authorization", "Bearer "+s.mcpToken)
+	}
+	if s.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", s.sessionID)
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("http request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Capture session ID
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+		s.sessionID = sid
+	}
+
+	if resp.StatusCode == http.StatusAccepted {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(respBody), 500))
+	}
+
+	respBody, _ := io.ReadAll(resp.Body)
+	contentType := resp.Header.Get(HeaderContentType)
+
+	// Extract JSON-RPC from SSE if needed
+	if strings.Contains(contentType, ContentTypeSSE) {
+		if data := extractSSEData(respBody); data != nil {
+			return data, nil
+		}
+		return nil, fmt.Errorf("no JSON-RPC data in SSE response")
+	}
+
+	return respBody, nil
+}
+
+// extractSSEData finds the first "data:" line in SSE body containing a JSON-RPC response.
+func extractSSEData(body []byte) []byte {
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") {
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if len(data) > 0 && data[0] == '{' {
+				return []byte(data)
+			}
+		}
+	}
+	return nil
+}
+
 // handleSandboxToolCall dispatches sandbox_ prefixed tools via the SDK.
-// Non-builtin tools return a "tool not found" error since the sandbox MCP gateway
-// may not have custom servers registered.
-func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage, params json.RawMessage) bool {
+// Non-builtin tools are proxied to the sandbox's internal MCP gateway.
+func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, proxyURL string, rpcID json.RawMessage, reqBody []byte, params json.RawMessage) bool {
 	var callParams struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
 	}
 	if json.Unmarshal(params, &callParams) != nil {
 		return false
-	}
-
-	if !service.IsSandboxBuiltinTool(callParams.Name) {
-		g.respondJSONRPC(c, rpcID, map[string]interface{}{
-			"content": []map[string]interface{}{
-				{"type": "text", "text": "tool not found: " + callParams.Name},
-			},
-			"isError": true,
-		})
-		return true
 	}
 
 	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
@@ -274,6 +375,18 @@ func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage
 		return true
 	}
 
+	// Builtin sandbox_ tools: dispatch via SDK
+	if service.IsSandboxBuiltinTool(callParams.Name) {
+		return g.dispatchBuiltinToolCall(c, instanceID, callParams.Name, callParams.Arguments, rpcID)
+	}
+
+	// Custom tools: proxy to the sandbox's internal MCP gateway
+	log.Printf("[sandbox-proxy] tools/call: proxying custom tool %q to %s (instance=%s)", callParams.Name, proxyURL, instanceID)
+	return g.proxyToolCall(c, proxyURL, reqBody, instanceID, rpcID)
+}
+
+// dispatchBuiltinToolCall handles sandbox_ prefixed tools via the SDK dispatcher.
+func (g *MCPGateway) dispatchBuiltinToolCall(c *gin.Context, instanceID, toolName string, args map[string]interface{}, rpcID json.RawMessage) bool {
 	dispatcher := g.sandboxRegistry.Get(instanceID)
 	if dispatcher == nil {
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
@@ -285,7 +398,7 @@ func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage
 		return true
 	}
 
-	result, err := dispatcher.CallTool(c.Request.Context(), callParams.Name, callParams.Arguments)
+	result, err := dispatcher.CallTool(c.Request.Context(), toolName, args)
 	if err != nil {
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
@@ -297,6 +410,54 @@ func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, rpcID json.RawMessage
 	}
 
 	g.respondJSONRPC(c, rpcID, result)
+	return true
+}
+
+// proxyToolCall establishes a full MCP session, then forwards tools/call to the sandbox gateway.
+func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []byte, instanceID string, rpcID json.RawMessage) bool {
+	session := &sandboxMCPSession{
+		url:        proxyURL,
+		instanceID: instanceID,
+		mcpToken:   g.sandboxRegistry.GetMcpToken(instanceID),
+		client:     &http.Client{Timeout: 60 * time.Second},
+	}
+	for _, h := range []string{"X-Access-Token", "X-Sandbox-ID", "X-Sandbox-Port"} {
+		if v := c.GetHeader(h); v != "" {
+			session.tunnelHeaders = append(session.tunnelHeaders, [2]string{h, v})
+		}
+	}
+
+	ctx := c.Request.Context()
+
+	// Initialize session
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"aenv-gateway-proxy","version":"1.0.0"}}}`
+	if _, err := session.send(ctx, initBody); err != nil {
+		log.Printf("[sandbox-proxy] tools/call: initialize failed for %s: %v", instanceID, err)
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "MCP session init failed: " + err.Error()},
+			},
+			"isError": true,
+		})
+		return true
+	}
+	notifBody := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	session.send(ctx, notifBody)
+
+	// Forward the original tools/call request
+	data, err := session.send(ctx, string(reqBody))
+	if err != nil {
+		log.Printf("[sandbox-proxy] tools/call: request failed for %s: %v", instanceID, err)
+		g.respondJSONRPC(c, rpcID, map[string]interface{}{
+			"content": []map[string]interface{}{
+				{"type": "text", "text": "proxy request failed: " + err.Error()},
+			},
+			"isError": true,
+		})
+		return true
+	}
+
+	c.Data(http.StatusOK, ContentTypeJSON, data)
 	return true
 }
 
@@ -593,4 +754,11 @@ func (e *MCPError) Error() string {
 		return e.Message + ": " + e.Details
 	}
 	return e.Message
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
 }

@@ -53,7 +53,7 @@
       "name": "prod",
       "version": "2.0.0",
       "versions": ["2.0.0", "1.0.0"],
-      "deploy_type": "docker",
+      "backend": "sandbox",
       "owner": "",
       "description": "",
       "tags": ["production"],
@@ -61,7 +61,6 @@
       "status": 8,
       "artifacts": [],
       "build_config": {},
-      "test_config": {},
       "deploy_config": {},
       "created_at": "2025-01-01T00:00:00Z",
       "updated_at": "2025-01-01T00:00:00Z"
@@ -111,7 +110,7 @@ GET /env/list?cursor=prod&pageSize=10
         "name": "prod",
         "version": "2.0.0",
         "versions": ["2.0.0", "1.0.0"],
-        "deploy_type": "docker",
+        "backend": "sandbox",
         "tags": ["production"],
         "status": 8,
         ...
@@ -174,7 +173,6 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
   "tags": ["production", "stable"],
   "codeUrl": "https://git.example.com/repo",
   "buildConfig": {},
-  "testConfig": {},
   "deployConfig": {},
   "artifacts": [],
   "status": "Init"
@@ -188,7 +186,6 @@ GET /env/search?name=prod&cursor=prod-2&pageSize=10
 | tags | []string | 否 | 标签列表 |
 | codeUrl | string | 否 | 代码仓库 URL |
 | buildConfig | object | 否 | 构建配置 |
-| testConfig | object | 否 | 测试配置 |
 | deployConfig | object | 否 | 部署配置 |
 | artifacts | []Artifact | 否 | 制品列表 |
 | status | string | 否 | 状态：Init/Pending/Creating/Created/Testing/Verified/Ready/Released/Failed |
@@ -250,7 +247,7 @@ GET /env/prod
     "name": "prod",
     "version": "2.0.0",
     "versions": ["2.0.0", "1.0.0"],
-    "deploy_type": "docker",
+    "backend": "sandbox",
     "owner": "",
     "description": "",
     "tags": ["production"],
@@ -258,7 +255,6 @@ GET /env/prod
     "status": 8,
     "artifacts": [],
     "build_config": {},
-    "test_config": {},
     "deploy_config": {},
     "created_at": "2025-01-01T00:00:00Z",
     "updated_at": "2025-01-01T00:00:00Z"
@@ -295,7 +291,7 @@ GET /env/prod/1.0.0
     "name": "prod",
     "version": "1.0.0",
     "versions": ["2.0.0", "1.0.0"],
-    "deploy_type": "docker",
+    "backend": "sandbox",
     "owner": "",
     "description": "",
     "tags": ["production"],
@@ -303,7 +299,6 @@ GET /env/prod/1.0.0
     "status": 8,
     "artifacts": [],
     "build_config": {},
-    "test_config": {},
     "deploy_config": {},
     "created_at": "2025-01-01T00:00:00Z",
     "updated_at": "2025-01-01T00:00:00Z"
@@ -585,7 +580,7 @@ GET /pipeline/file?s3_path=s3://pipeline_code/myenv/v1&file_path=main.py
 | id | string | 逻辑标识，格式 `name-version` |
 | name | string | 环境名称 |
 | version | string | 版本号 |
-| deploy_type | string | 部署类型，如 docker/k8s |
+| backend | string | 后端容器类型: sandbox / k8s / standard / faas / local |
 | owner | string | 所有者 |
 | description | string | 描述 |
 | tags | []string | 标签 |
@@ -593,7 +588,6 @@ GET /pipeline/file?s3_path=s3://pipeline_code/myenv/v1&file_path=main.py
 | status | int | 状态枚举值 |
 | artifacts | []Artifact | 制品列表 |
 | build_config | object | 构建配置 |
-| test_config | object | 测试配置 |
 | deploy_config | object | 部署配置 |
 | created_at | string | 创建时间 ISO8601 |
 | updated_at | string | 更新时间 ISO8601 |

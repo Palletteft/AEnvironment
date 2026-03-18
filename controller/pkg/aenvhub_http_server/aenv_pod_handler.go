@@ -152,9 +152,6 @@ func (h *AEnvPodHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
     "buildConfig": {
         "dockerfile": "./Dockerfile"
     },
-    "testConfig": {
-        "script": "pytest xxx"
-    },
     "deployConfig": {
         "cpu": "1C",
         "memory": "2G",
