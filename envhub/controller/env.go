@@ -76,6 +76,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 		// Get environment latest version (no version in path)
 		envGroup.GET("/:name", ctrl.GetEnvLatest)
 
+		// Check if env name exists (any version)
+		envGroup.GET("/:name/exists", ctrl.EnvNameExists)
+
 		// Check if EnvName exists
 		envGroup.GET("/:name/:version/exists", ctrl.EnvExists)
 
@@ -123,6 +126,19 @@ func (ctrl *EnvController) EnvExists(c *gin.Context) {
 		Exists: true,
 		Status: env.Status,
 	})
+}
+
+// EnvNameExists checks if any version of the given env name exists.
+// GET /env/{name}/exists
+func (ctrl *EnvController) EnvNameExists(c *gin.Context) {
+	name := c.Param("name")
+
+	versions, err := ctrl.storage.ListVersionsByName(c.Request.Context(), name)
+	if err != nil || len(versions) == 0 {
+		models.JSONSuccess(c, EnvExistsResponse{Exists: false})
+		return
+	}
+	models.JSONSuccess(c, EnvExistsResponse{Exists: true})
 }
 
 // CreateEnv creates environment
