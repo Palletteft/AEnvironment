@@ -17,6 +17,7 @@
     "script": ""
   },
   "deployConfig": {
+    "backend": "sandbox",
     "cpu": "1",
     "memory": "2Gi",
     "os": "linux",
