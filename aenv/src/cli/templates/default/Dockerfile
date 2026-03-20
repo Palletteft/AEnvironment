@@ -1,14 +1,12 @@
-
-ARG AENV_BASE_REGISTRY=harbor.test.shopeemobile.com
-ARG AENV_BASE_IMAGE=ai-infra/base
-ARG AENV_BASE_VERSION=0.2.1
+ARG AENV_BASE_REGISTRY=harbor.shopeemobile.com
+ARG AENV_BASE_IMAGE=sts_ai_agent_sandbox/base
+ARG AENV_BASE_VERSION=v0.1.2
 
 FROM ${AENV_BASE_REGISTRY}/${AENV_BASE_IMAGE}:${AENV_BASE_VERSION}
 
-WORKDIR /app
-ENV PYTHONPATH=/app/src
+WORKDIR /home/user
+ENV PYTHONPATH=/home/user
 
 COPY . .
-RUN python3 -m pip install --no-cache-dir -r /app/requirements.txt
-ENTRYPOINT ["/bin/bash", "-c"]
-CMD ["python3 -m aenv.main /app/src"]
+RUN python3 -m pip install --no-cache-dir -r /home/user/requirements.txt
+ENTRYPOINT ["/bin/sh", "-c", "python3 /home/user/health_server.py & python3 -m aenv.main /home/user/src"]  

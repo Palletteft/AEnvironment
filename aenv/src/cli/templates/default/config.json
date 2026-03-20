@@ -1,10 +1,12 @@
 {
   "name": "aenv",
+  "description": "a normal environment",
   "version": "1.0.0",
   "tags": [
-    "linux"
+    "sandbox"
   ],
   "status": "Ready",
+  "owner": "LLM Team",
   "codeUrl": "",
   "artifacts": [
   ],
