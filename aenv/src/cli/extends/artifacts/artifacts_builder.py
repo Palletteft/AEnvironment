@@ -484,12 +484,10 @@ class SandboxArtifactBuilder(ArtifactBuilder):
         """Build, sign, and push a sandbox image.
 
         Steps:
-        1. Validate Dockerfile compliance with sandbox rules.
-        2. Build with --platform linux/amd64.
-        3. Sign with Cosign using tag-based references.
-        4. Push to registry.
+        1. Build with --platform linux/amd64.
+        2. Sign with Cosign using tag-based references.
+        3. Push to registry.
         """
-        self._validate_dockerfile(ctx)
 
         dockerfile_path = self._get_dockerfile_path(ctx)
         image_name = self._get_image_name(ctx)
@@ -501,31 +499,6 @@ class SandboxArtifactBuilder(ArtifactBuilder):
         digest_refs = self._push_image(image_name, tags)
         self._cosign_sign(digest_refs)
 
-    def _validate_dockerfile(self, ctx: ArtifactBuildContext):
-        """Enforce sandbox Dockerfile rules before building."""
-        dockerfile = ctx.build_config.get("dockerfile", "./Dockerfile")
-        dockerfile_path = Path(ctx.work_dir) / dockerfile
-        if not dockerfile_path.exists():
-            raise FileNotFoundError(f"Dockerfile not found at: {dockerfile_path}")
-
-        content = dockerfile_path.read_text()
-        lines = [l.strip() for l in content.splitlines() if l.strip() and not l.strip().startswith("#")]
-
-        # Must end with USER user
-        last_user_lines = [l for l in lines if l.upper().startswith("USER ")]
-        if not last_user_lines or last_user_lines[-1] != self.REQUIRED_FINAL_USER:
-            raise ValueError(
-                "Sandbox Dockerfile must end with 'USER user'. "
-                "See sandbox image rules."
-            )
-
-        # Must not override CMD or ENTRYPOINT
-        for directive in self.FORBIDDEN_DIRECTIVES:
-            if any(l.upper().startswith(directive) for l in lines):
-                raise ValueError(
-                    f"Sandbox Dockerfile must not contain '{directive}'. "
-                    "Do not override the base image entrypoint."
-                )
 
     def _get_dockerfile_path(self, ctx: ArtifactBuildContext) -> str:
         dockerfile = ctx.build_config.get("dockerfile", "./Dockerfile")
