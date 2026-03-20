@@ -64,12 +64,15 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 		}
 	}()
 
-	// For sandbox mode, use McpURL if available; otherwise build from IP:Port
+	// Determine mcpURL and healthURL based on backend type.
+	// - sandbox: McpURL is provided directly by the sandbox service; no health check endpoint.
+	// - other backends (k8s, standard, local, faas, …): build URLs from IP:Port.
 	mcpURL := ""
 	healthURL := ""
-	if instance.McpURL != "" {
+	switch env.Backend {
+	case "sandbox":
 		mcpURL = instance.McpURL
-	} else {
+	default:
 		base := fmt.Sprintf("http://%s:%s", instance.IP, instance.Port)
 		mcpURL = base + "/mcp"
 		healthURL = base + "/health"

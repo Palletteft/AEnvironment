@@ -114,6 +114,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
         # Push of large images can exceed default 60s read timeout
         timeout = build_args.get("timeout", 600)
         self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
+        self.config = config
 
     def trigger(self, ctx: ArtifactBuildContext):
         """Trigger Docker image build and push operations.
@@ -123,6 +124,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
         2. Build Docker image from Dockerfile using Docker Python API
         3. Tag image with appropriate registry and tags
         4. Push image to registry using Docker Python API
+        5. Sign pushed image with Cosign (if cosign_key_path is configured)
 
         Args:
             ctx: The build context containing configuration and paths.
@@ -143,6 +145,11 @@ class DockerArtifactBuilder(ArtifactBuilder):
         # Push the image to registry
         if ctx.push_required:
             self._push_image(image_name, tags)
+            # Only attempt Cosign signing when a key is explicitly configured;
+            # local dev machines typically don't have the signing key.
+            if self.config.get("cosign_key_path"):
+                image_refs = [f"{image_name}:{tag}" for tag in tags]
+                self._cosign_sign(image_refs)
 
     def _get_dockerfile_path(self, ctx: ArtifactBuildContext) -> str:
         """Get the absolute path to the Dockerfile.
@@ -446,210 +453,30 @@ class DockerArtifactBuilder(ArtifactBuilder):
                 print(f"Push failed: {msg}")
                 raise RuntimeError(msg) from e
 
-
-SANDBOX_PLATFORM = "linux/amd64"
-SANDBOX_REGISTRY_HOST = "harbor.shopeemobile.com"
-SANDBOX_REGISTRY_NAMESPACE = "ai-infra"
-
-
-class SandboxArtifactBuilder(ArtifactBuilder):
-    """Artifact builder for sandbox images.
-
-    Extends an official sandbox base image, builds for linux/amd64,
-    pushes to Harbor, and signs with Cosign.
-
-    Registry host and namespace are fixed to the internal sandbox Harbor
-    project and are not user-configurable. Only credentials (username /
-    password) are read from ``build_config.registry``.
-    """
-
-    REQUIRED_FINAL_USER = "USER user"
-    FORBIDDEN_DIRECTIVES = ()
-
-    def __init__(self, config):
-        if docker is None:
-            raise ImportError("docker package is required but not installed")
-        if not config:
-            raise Exception("config is required for SandboxArtifactBuilder")
-        build_args = config.get("build_args", {})
-        sock_address = build_args.get("socket")
-        if not sock_address:
-            raise Exception("you must provide socket address by config")
-        # Push of large images can exceed default 60s read timeout
-        timeout = build_args.get("timeout", 600)
-        self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
-        self.config = config
-
-    def trigger(self, ctx: ArtifactBuildContext):
-        """Build, sign, and push a sandbox image.
-
-        Steps:
-        1. Build with --platform linux/amd64.
-        2. Sign with Cosign using tag-based references.
-        3. Push to registry.
-        """
-
-        dockerfile_path = self._get_dockerfile_path(ctx)
-        image_name = self._get_image_name(ctx)
-        tags = self._get_image_tags(ctx)
-
-        self._build_image(dockerfile_path, image_name, tags, ctx.work_dir, ctx.build_config)
-
-        # push first, then sign the digest refs returned by push
-        digest_refs = self._push_image(image_name, tags)
-        self._cosign_sign(digest_refs)
-
-
-    def _get_dockerfile_path(self, ctx: ArtifactBuildContext) -> str:
-        dockerfile = ctx.build_config.get("dockerfile", "./Dockerfile")
-        dockerfile_path = Path(ctx.work_dir) / dockerfile
-        if not dockerfile_path.exists():
-            raise FileNotFoundError(f"Dockerfile not found at: {dockerfile_path}")
-        return str(dockerfile_path)
-
-    def _get_image_name(self, ctx: ArtifactBuildContext) -> str:
-        if not ctx.image_name:
-            raise Exception("Image name not provided")
-        return f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{ctx.image_name}"
-
-    def _get_image_tags(self, ctx: ArtifactBuildContext) -> list[str]:
-        if ctx.image_tag:
-            return [ctx.image_tag]
-        return ["latest"]
-
-    def _build_image(
-        self,
-        dockerfile_path: str,
-        image_name: str,
-        tags: list[str],
-        build_context: str,
-        build_config: dict,
-    ):
-        """Build sandbox image locked to linux/amd64."""
-        if not build_context:
-            build_context = str(Path(dockerfile_path).parent)
-        dockerfile_name = Path(dockerfile_path).name
-
-        build_args = {}
-        for tag in tags:
-            full_image_name = f"{image_name}:{tag}"
-            print(f"Building sandbox image: {full_image_name} (platform={SANDBOX_PLATFORM})")
-
-            try:
-                response = self.docker_client.api.build(
-                    path=build_context,
-                    dockerfile=dockerfile_name,
-                    tag=full_image_name,
-                    platform=SANDBOX_PLATFORM,
-                    buildargs=build_args,
-                    rm=True,
-                    forcerm=True,
-                    pull=True,
-                    decode=True,
-                )
-                for log_line in response:
-                    if not log_line:
-                        continue
-                    if "stream" in log_line:
-                        text = log_line["stream"].strip()
-                        if text:
-                            print(f"   {text}")
-                            sys.stdout.flush()
-                    elif "error" in log_line:
-                        error_msg = log_line["error"].strip()
-                        print(f"   Error: {error_msg}")
-                        sys.stdout.flush()
-                        raise docker.errors.BuildError(error_msg, [log_line])
-                    elif "errorDetail" in log_line:
-                        error_msg = log_line["errorDetail"].get("message", "Unknown error")
-                        print(f"   Error: {error_msg}")
-                        sys.stdout.flush()
-                        raise docker.errors.BuildError(error_msg, [log_line])
-
-                print(f"Successfully built sandbox image: {full_image_name}")
-
-            except docker.errors.BuildError as e:
-                print(f"Build failed: {e}")
-                raise
-            except docker.errors.APIError as e:
-                print(f"Docker API error: {e}")
-                raise
-
-    def _push_image(self, image_name: str, tags: list[str]) -> list[str]:
-        """Push sandbox image to Harbor registry.
-
-        Returns:
-            List of image references in ``name@sha256:digest`` format for signing.
-        """
-        registry_settings = self.config.get("registry", {})
-        username = registry_settings.get("username", "")
-        password = registry_settings.get("password", "")
-        # Only pass explicit credentials when both are provided; otherwise let
-        # the Docker daemon use the credentials already stored in
-        # ~/.docker/config.json (same as `docker push` on the command line).
-        auth_config = {"username": username, "password": password} if (username and password) else None
-        digest_refs = []
-        for tag in tags:
-            full_image_name = f"{image_name}:{tag}"
-            print(f"Pushing sandbox image: {full_image_name}")
-            digest = None
-            try:
-                push_kwargs = dict(repository=image_name, tag=tag, stream=True, decode=True)
-                if auth_config:
-                    push_kwargs["auth_config"] = auth_config
-                push_logs = self.docker_client.api.push(**push_kwargs)
-                for log_data in push_logs:
-                    if "status" in log_data:
-                        print(log_data["status"])
-                    if "error" in log_data:
-                        detail = log_data.get("errorDetail", {})
-                        msg = detail.get("message") or log_data["error"]
-                        raise RuntimeError(msg)
-                    # Capture digest from the aux payload Docker emits after push
-                    if "aux" in log_data and "Digest" in log_data["aux"]:
-                        digest = log_data["aux"]["Digest"]
-                print(f"Successfully pushed: {full_image_name}")
-            except Exception as e:
-                msg = _extract_docker_error(e)
-                print(f"Push failed: {msg}")
-                raise RuntimeError(msg) from e
-
-            if digest:
-                digest_refs.append(f"{image_name}@{digest}")
-            else:
-                # Fall back to tag-based reference when digest is unavailable
-                digest_refs.append(full_image_name)
-
-        return digest_refs
-
     def _cosign_sign(self, image_refs: list[str]):
-        """Sign sandbox image with Cosign using digest-based references.
+        """Sign image with Cosign using tag or digest references.
 
         Uses the exact flag set required by the internal Harbor deployment:
           --yes --new-bundle-format=false --use-signing-config=false
           --tlog-upload=false --registry-referrers-mode=legacy -r
 
-        Streams cosign output in real time.
+        Skips silently if ``cosign_key_path`` is not configured or the key
+        file does not exist. Streams cosign output in real time.
         """
         import os
         import subprocess
 
         cosign_key = self.config.get("cosign_key_path", "")
         cosign_password = self.config.get("cosign_password", "")
-        if not cosign_key:
-            print("Warning: cosign_key_path not configured, skipping Cosign signing.")
-            return
-
         key_path = Path(cosign_key).expanduser()
         if not key_path.exists():
-            print(f"Warning: Cosign key not found at {key_path}, skipping signing.")
-            return
+            raise RuntimeError(f"Cosign key not found at {key_path}")
 
         print(f"Cosign signing {len(image_refs)} ref(s): {image_refs}")
 
         env = {**os.environ, "COSIGN_PASSWORD": cosign_password}
         for ref in image_refs:
-            print(f"Signing sandbox image with Cosign: {ref}")
+            print(f"Signing image with Cosign: {ref}")
             sys.stdout.flush()
             proc = subprocess.Popen(
                 [
@@ -680,12 +507,17 @@ class SandboxArtifactBuilder(ArtifactBuilder):
             print(f"Successfully signed: {ref}")
 
 
-class RemoteBotBuilder(ArtifactBuilder):
+SANDBOX_PLATFORM = "linux/amd64"
+SANDBOX_REGISTRY_HOST = "harbor.shopeemobile.com"
+SANDBOX_REGISTRY_NAMESPACE = "ai-infra"
+
+
+class RemoteArtifactBuilder(ArtifactBuilder):
     """Triggers a remote build_bot service and streams logs locally.
 
     Requires ``build_config.build_bot`` in cli_config.json:
         {
-          "type": "sandbox",
+          "type": "remote",
           "build_bot": {
             "url": "http://build-bot.internal:8080"
           },
@@ -704,6 +536,7 @@ class RemoteBotBuilder(ArtifactBuilder):
                 "build_config.build_bot.url is required for remote build_bot. "
                 "Set it in ~/.aenv/cli_config.json"
             )
+        self.config = config
 
     def trigger(self, ctx: ArtifactBuildContext):
         import json as _json
@@ -742,6 +575,9 @@ class RemoteBotBuilder(ArtifactBuilder):
         print()
 
         # Step 2: stream SSE logs
+        # Cosign signing is handled by the remote build_bot, which calls
+        # `aenv build --push` (local type) on a machine that has docker and
+        # the cosign key configured.
         self._stream_logs(task_id)
 
     def _stream_logs(self, task_id: str):
@@ -789,8 +625,7 @@ class RemoteBotBuilder(ArtifactBuilder):
 
 _BUILDER_REGISTRY: dict[str, type[ArtifactBuilder]] = {
     "local": DockerArtifactBuilder,
-    "sandbox": SandboxArtifactBuilder,
-    "remote_bot": RemoteBotBuilder,
+    "remote": RemoteArtifactBuilder,
 }
 
 

@@ -34,9 +34,6 @@ from rich.table import Table
 from cli.cmds.common import Config, pass_config
 from cli.extends.artifacts.artifacts_builder import (
     ArtifactBuildContext,
-    SANDBOX_PLATFORM,
-    SANDBOX_REGISTRY_HOST,
-    SANDBOX_REGISTRY_NAMESPACE,
     load_builder,
 )
 from cli.extends.storage.storage_manager import StorageContext, load_storage
@@ -134,6 +131,13 @@ class BuildProgressTracker:
     type=str,
     help="Path to the Dockerfile (relative to work-dir, defaults to Dockerfile)",
 )
+@click.option(
+    "--type",
+    "build_type_override",
+    type=click.Choice(["local", "remote"]),
+    default=None,
+    help="Override build type (local or remote). Takes highest precedence over config files.",
+)
 @pass_config
 def build(
     cfg: Config,
@@ -145,6 +149,7 @@ def build(
     platform,
     push,
     dockerfile,
+    build_type_override,
 ):
     """
     Build Docker images with real-time progress display.
@@ -167,8 +172,8 @@ def build(
     config_path = config_manager.config_path
     build_config = config_manager.get_build_config().copy()
 
-    # project config.json buildConfig.type takes precedence over cli_config
-    build_type = env_build_config.get("buildConfig", {}).get("type") or build_config.get("type", "local")
+    # --type flag takes highest precedence, then project config.json, then cli_config
+    build_type = build_type_override or env_build_config.get("buildConfig", {}).get("type") or build_config.get("type", "local")
 
     # Initialize build context
     work_path = Path(work_dir).resolve()
@@ -190,10 +195,9 @@ def build(
         raise click.Abort()
 
     # ── Remote build_bot path ──────────────────────────────────────────────────
-    # If build_type is "sandbox" and build_bot.url is configured, upload the
-    # source to USS then delegate the actual docker build to the remote service.
-    bot_url = build_config.get("build_bot", {}).get("url", "")
-    if build_type == "sandbox" and bot_url:
+    # build_type "remote": upload source to USS then delegate to the remote
+    # build_bot service; no local Docker daemon required.
+    if build_type == "remote":
         _run_remote_bot_build(
             console=console,
             work_path=work_path,
@@ -205,7 +209,7 @@ def build(
         return
     # ──────────────────────────────────────────────────────────────────────────
 
-    # Local / sandbox-via-docker-socket path: check socket exists
+    # Local build path: check docker socket exists
     docker_sock = build_config.get("build_args", {}).get("socket", "")
     docker_sock_path = docker_sock.removeprefix("unix://")
     docker_sock_idx = Path(docker_sock_path)
@@ -215,34 +219,27 @@ def build(
         )
         raise click.Abort()
 
-    registry_settings = build_config.get("registry", {})
-    if build_type == "sandbox":
-        # sandbox registry is fixed in the builder; derive full_image from constants
-        full_image = f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{image_tag}"
-        if registry is None:
-            registry = SANDBOX_REGISTRY_HOST
-        if not namespace:
-            namespace = SANDBOX_REGISTRY_NAMESPACE
-        if not platform:
-            platform = SANDBOX_PLATFORM
-    else:
-        if registry is None:
-            registry = registry_settings.get("host", "docker.io")
-        if not namespace:
-            namespace = registry_settings.get("namespace", "")
-        full_image = f"{image_name}:{image_tag}"
-        if namespace:
-            full_image = f"{namespace}/{full_image}"
-        if registry:
-            full_image = f"{registry}/{full_image}"
+    if not platform:
+        platform = "linux/amd64"
 
-        user = registry_settings.get("username", "")
-        password = registry_settings.get("password", "")
-        if push:
-            if not user or not password:
-                warn_text = f"""Warning: Your provided username or password in config:{config_path} is invalid.
+    registry_settings = build_config.get("registry", {})
+    if registry is None:
+        registry = registry_settings.get("host", "docker.io")
+    if not namespace:
+        namespace = registry_settings.get("namespace", "")
+    full_image = f"{image_name}:{image_tag}"
+    if namespace:
+        full_image = f"{namespace}/{full_image}"
+    if registry:
+        full_image = f"{registry}/{full_image}"
+
+    user = registry_settings.get("username", "")
+    password = registry_settings.get("password", "")
+    if push:
+        if not user or not password:
+            warn_text = f"""Warning: Your provided username or password in config:{config_path} is invalid.
              Push may fail due to authentication issues.!"""
-                console.print(warn_text, style="bold yellow")
+            console.print(warn_text, style="bold yellow")
 
     # Set dockerfile path: if specified use it, otherwise default to work-dir/Dockerfile
     if dockerfile:
@@ -401,14 +398,14 @@ def _refresh_env_artifact(env_config, artifact):
 def _run_remote_bot_build(console, work_path, image_name, image_tag, build_config, env_build_config):
     """Upload source to USS then trigger remote build_bot and stream logs.
 
-    This is the sandbox + build_bot path: no local Docker required.
+    This is the remote build path: no local Docker required.
     """
     from cli.extends.artifacts.artifacts_builder import (
         ArtifactBuildContext,
-        RemoteBotBuilder,
+        RemoteArtifactBuilder,
+        SANDBOX_PLATFORM,
         SANDBOX_REGISTRY_HOST,
         SANDBOX_REGISTRY_NAMESPACE,
-        SANDBOX_PLATFORM,
     )
 
     tag = image_tag if isinstance(image_tag, str) else (image_tag[0] if image_tag else "")
@@ -420,7 +417,7 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
             f"Image: [cyan]{image_name}[/cyan]\n"
             f"Tags: [yellow]{tag}[/yellow]\n"
             f"Platform: [yellow]{SANDBOX_PLATFORM}[/yellow]\n"
-            f"Build Type: [magenta]sandbox[/magenta]",
+            f"Build Type: [magenta]remote[/magenta]",
             title="Build Information",
             border_style="green",
         )
@@ -460,7 +457,7 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
     )
     start_time = time.time()
     try:
-        RemoteBotBuilder(build_config).trigger(bot_ctx)
+        RemoteArtifactBuilder(build_config).trigger(bot_ctx)
     except RuntimeError as e:
         console.print(f"\n[red]Remote build failed:[/red] {e}")
         raise click.Abort() from e
@@ -471,7 +468,7 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
             f"[bold green]Build completed successfully![/bold green]\n"
             f"Image: [cyan]{full_image}[/cyan]\n"
             f"Tags: [yellow]{tag}[/yellow]\n"
-            f"Build Type: [magenta]sandbox[/magenta]\n"
+            f"Build Type: [magenta]remote[/magenta]\n"
             f"Duration: [magenta]{duration:.2f}s[/magenta]",
             title="Build Complete",
             border_style="green",
@@ -479,5 +476,5 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
     )
     tracker = BuildProgressTracker()
     tracker.console = console
-    tracker.show_build_summary(full_image, tag, duration, "sandbox")
+    tracker.show_build_summary(full_image, tag, duration, "remote")
     _refresh_env_artifact(env_build_config, full_image)
