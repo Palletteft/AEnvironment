@@ -41,3 +41,5 @@ README.md
 docs/
 tests/
 .dockerignore
+
+servers.yaml

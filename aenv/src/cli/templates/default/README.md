@@ -49,7 +49,7 @@ project/
 
 ## 快速开始
 
-> https://compass.llm.test.shopee.io/envhub/getting-started
+> https://compass.llm.test.shopee.io/astrolabe/documentation/aenv
 
 以下两种方式可以同时使用
 
