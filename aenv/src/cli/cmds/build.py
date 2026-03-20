@@ -422,7 +422,7 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
             border_style="green",
         )
     )
-    console.print(f"[dim]build_bot:[/dim] {build_config['build_bot']['url']}")
+    console.print(f"[dim]build_bot:[/dim] {build_config.get('build_bot', {}).get('url', 'http://10.71.0.123:8089')}")
     console.print()
 
     # Step 1: upload source to USS

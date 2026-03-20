@@ -415,11 +415,10 @@ class DockerArtifactBuilder(ArtifactBuilder):
         build_config = config_manager.get_build_config()
         registry_settings = build_config.get("registry", {})
         user = registry_settings.get("username", "")
-        passwd = registry_settings.get("password")
-        auth_config = {
-            "username": user,
-            "password": passwd,
-        }
+        passwd = registry_settings.get("password", "")
+        # 只有 username 和 password 都非空时才显式传 auth_config，
+        # 否则让 Docker 使用 ~/.docker/config.json 中的凭证
+        auth_config = {"username": user, "password": passwd} if user and passwd else None
         for tag in tags:
             full_image_name = f"{image_name}:{tag}"
 
@@ -427,13 +426,10 @@ class DockerArtifactBuilder(ArtifactBuilder):
 
             try:
                 # Push the image and process streaming response
-                push_logs = self.docker_client.images.push(
-                    repository=image_name,
-                    tag=tag,
-                    stream=True,
-                    decode=True,
-                    auth_config=auth_config,
-                )
+                push_kwargs = dict(repository=image_name, tag=tag, stream=True, decode=True)
+                if auth_config:
+                    push_kwargs["auth_config"] = auth_config
+                push_logs = self.docker_client.images.push(**push_kwargs)
 
                 # Process push logs
                 for log_data in push_logs:
@@ -528,14 +524,11 @@ class RemoteArtifactBuilder(ArtifactBuilder):
     ``ctx.build_config["uss_url"]`` with the USS directory path.
     """
 
+    DEFAULT_BOT_URL = "http://10.71.0.123:8089"
+
     def __init__(self, config: dict):
         build_bot_cfg = config.get("build_bot", {})
-        self.bot_url = build_bot_cfg.get("url", "http://10.71.0.123:8089").rstrip("/")
-        if not self.bot_url:
-            raise ValueError(
-                "build_config.build_bot.url is required for remote build_bot. "
-                "Set it in ~/.aenv/cli_config.json"
-            )
+        self.bot_url = (build_bot_cfg.get("url", "") or self.DEFAULT_BOT_URL).rstrip("/")
         self.config = config
 
     def trigger(self, ctx: ArtifactBuildContext):
