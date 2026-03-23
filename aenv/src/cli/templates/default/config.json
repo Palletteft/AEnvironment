@@ -11,7 +11,8 @@
   "artifacts": [
   ],
   "buildConfig": {
-    "dockerfile": "./Dockerfile"
+    "dockerfile": "./Dockerfile",
+    "type": "sandbox"
   },
   "testConfig": {
     "script": ""
