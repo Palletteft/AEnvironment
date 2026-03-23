@@ -147,6 +147,7 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 	var req struct {
 		Name         string                 `json:"name"`
 		Version      string                 `json:"version"`
+		Description  string                 `json:"description"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
 		DeployConfig map[string]interface{} `json:"deployConfig"`
@@ -181,7 +182,7 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 	status := models.EnvStatusByName(req.Status)
 
 	// Create environment object
-	env := models.NewEnv(key, req.Name, "", req.Version, req.CodeUrl)
+	env := models.NewEnv(key, req.Name, req.Description, req.Version, req.CodeUrl)
 	if req.DeployConfig != nil {
 		if b, ok := req.DeployConfig["backend"].(string); ok && b != "" {
 			env.Backend = b
@@ -243,6 +244,7 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	var req struct {
 		Name         string                 `json:"name"`
 		Version      string                 `json:"version"`
+		Description  string                 `json:"description"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
 		DeployConfig map[string]interface{} `json:"deployConfig"`
@@ -258,6 +260,8 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	}
 
 	oldImage := env.GetImage()
+
+	env.Description = req.Description
 
 	if req.DeployConfig != nil {
 		if b, ok := req.DeployConfig["backend"].(string); ok && b != "" {
