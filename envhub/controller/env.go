@@ -244,7 +244,7 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	var req struct {
 		Name         string                 `json:"name"`
 		Version      string                 `json:"version"`
-		Description  string                 `json:"description"`
+		Description  *string                `json:"description"`
 		Tags         []string               `json:"tags"`
 		BuildConfig  map[string]interface{} `json:"buildConfig"`
 		DeployConfig map[string]interface{} `json:"deployConfig"`
@@ -261,7 +261,10 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 
 	oldImage := env.GetImage()
 
-	env.Description = req.Description
+	// 仅当请求体包含 description 字段时更新，避免 tools/status 等部分 PUT（如 api-service UpdateEnvTools）清空描述
+	if req.Description != nil {
+		env.Description = *req.Description
+	}
 
 	if req.DeployConfig != nil {
 		if b, ok := req.DeployConfig["backend"].(string); ok && b != "" {
@@ -291,10 +294,10 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	}
 	env.UpdatedAt = time.Now()
 
-	// Update labels
+	// 使用路径参数，避免部分更新请求中 name/version 未传导致 labels 为空
 	labels := map[string]string{
-		"name":    req.Name,
-		"version": req.Version,
+		"name":    name,
+		"version": version,
 	}
 
 	// Update to database
