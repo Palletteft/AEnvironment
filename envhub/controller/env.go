@@ -17,7 +17,10 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -234,11 +237,28 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
 		return
 	}
+	wasReleased := env.Status == models.EnvStatusReleased
 
-	// Check environment status, if released then update is not allowed
-	if env.Status == models.EnvStatusReleased {
-		models.JSONErrorWithMessage(c, http.StatusForbidden, "Cannot update released environment")
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Failed to read request body")
 		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Invalid request format: "+err.Error())
+		return
+	}
+
+	releasedToolsStatusOnly := false
+	if wasReleased {
+		if err := validateReleasedEnvUpdateKeys(raw); err != nil {
+			models.JSONErrorWithMessage(c, http.StatusForbidden, "Cannot update released environment: "+err.Error())
+			return
+		}
+		releasedToolsStatusOnly = true
 	}
 
 	var req struct {
@@ -254,7 +274,7 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		Tools        []mcp.Tool             `json:"tools"`
 	}
 
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Invalid request format: "+err.Error())
 		return
 	}
@@ -286,7 +306,8 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	if req.CodeUrl != "" {
 		env.CodeURL = req.CodeUrl
 	}
-	if req.Status != "" {
+	// 已 Released 时忽略 status（api-service 回写 Creating/Ready 等不应覆盖 Released）
+	if req.Status != "" && !wasReleased {
 		env.Status = models.EnvStatusByName(req.Status)
 	}
 	if req.Tools != nil {
@@ -306,18 +327,34 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 		return
 	}
 
-	// Code changes trigger image build
-	if ctrl.ciTrigger != nil {
-		go ctrl.ciTrigger.Trigger(env)
-	}
+	// Released 下仅允许 api-service 回写 tools/status，避免再次触发构建或 tools 发现
+	if !releasedToolsStatusOnly {
+		// Code changes trigger image build
+		if ctrl.ciTrigger != nil {
+			go ctrl.ciTrigger.Trigger(env)
+		}
 
-	// Trigger tools discovery when image changes
-	newImage := env.GetImage()
-	if ctrl.toolsTrigger != nil && newImage != "" && newImage != oldImage {
-		go ctrl.toolsTrigger.Trigger(env)
+		// Trigger tools discovery when image changes
+		newImage := env.GetImage()
+		if ctrl.toolsTrigger != nil && newImage != "" && newImage != oldImage {
+			go ctrl.toolsTrigger.Trigger(env)
+		}
 	}
 
 	models.JSONSuccess(c, true)
+}
+
+// validateReleasedEnvUpdateKeys 限制 Released 环境仅允许顶层字段 tools、status（供 api-service 等回写）。
+func validateReleasedEnvUpdateKeys(raw map[string]json.RawMessage) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("empty object")
+	}
+	for k := range raw {
+		if k != "tools" && k != "status" {
+			return fmt.Errorf("field %q is not allowed", k)
+		}
+	}
+	return nil
 }
 
 // GetEnvStatus gets environment status
