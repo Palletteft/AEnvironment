@@ -101,9 +101,12 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	allTools := customTools
 	capabilities := GetCapabilitiesFromDeployConfig(env.DeployConfig)
 	if capabilities == nil {
-		if template := getSandboxTemplate(env); template != "" {
-			capabilities = GetCapabilitiesForTemplate(template)
+		// 与 SandboxEnvInstanceService.resolveTemplate 对齐：未配置 sandbox_template 时默认 base
+		template := getSandboxTemplate(env)
+		if template == "" {
+			template = "base"
 		}
+		capabilities = GetCapabilitiesForTemplate(template)
 	}
 	if len(capabilities) > 0 {
 		builtinTools := GenerateBuiltinTools(capabilities)
