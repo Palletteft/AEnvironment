@@ -42,7 +42,7 @@ func (ctrl *EnvController) GetPipelineTree(c *gin.Context) {
 	path := c.DefaultQuery("path", "")
 	maxDepth := 3
 	if v := c.Query("max_depth"); v != "" {
-		if d, err := strconv.Atoi(v); err == nil && d >= 1 && d <= 6 {
+		if d, err := strconv.Atoi(v); err == nil && d >= 1 && d <= 20 {
 			maxDepth = d
 		}
 	}
