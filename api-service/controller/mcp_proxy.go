@@ -718,7 +718,12 @@ func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
 
 	targetURL := g.buildTargetURL(serverURL, "", "")
 
-	proxy := httputil.NewSingleHostReverseProxy(&targetURL)
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&targetURL)
+			pr.Out.Header.Del(constants.HeaderMCPServerURL)
+		},
+	}
 
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		log.Printf("Proxy error for server %s: %v", mcpServerURL, err)
@@ -727,12 +732,6 @@ func (g *MCPGateway) handleMCPHTTPWithHeader(c *gin.Context) {
 			"details": err.Error(),
 			"server":  mcpServerURL,
 		})
-	}
-
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		originalDirector(req)
-		req.Header.Del(constants.HeaderMCPServerURL)
 	}
 
 	proxy.ServeHTTP(c.Writer, c.Request)
