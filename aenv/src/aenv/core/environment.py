@@ -58,6 +58,23 @@ def make_mcp_url(aenv_url: str, port: str, path: str = "") -> str:
     return urlunparse(new)
 
 
+def functions_list_url_from_mcp_url(mcp_url: str, functions_base_fallback: str) -> str:
+    """
+    Build the HTTP URL for GET /functions/list from the streamable MCP endpoint URL.
+
+    MCP and custom routes share the same deployment prefix (e.g. .../aenv-mcp-proxy/mcp
+    and .../aenv-mcp-proxy/functions/list). Aligning with list_tools keeps headers and
+    redirect behavior consistent with the FastMCP streamable HTTP client.
+    """
+    p = urlparse(mcp_url)
+    path = p.path.rstrip("/")
+    if path.endswith("/mcp"):
+        prefix = path[: -len("/mcp")]
+        new_path = f"{prefix}/functions/list"
+        return urlunparse((p.scheme, p.netloc, new_path, "", "", ""))
+    return f"{functions_base_fallback.rstrip('/')}/list"
+
+
 def split_env_name_version(env_name: str) -> Tuple[str, str]:
     """
     Split environment name into name and version.
@@ -399,41 +416,61 @@ class Environment:
         """
         List all registered functions in the environment including reward and health.
 
+        Uses the same MCP client pattern as list_tools: derive /functions/list from the
+        streamable MCP URL, merge proxy headers with the transport, and use
+        follow_redirects=True to match FastMCP's HTTP client behavior.
+
         Returns:
             Dictionary containing categorized function lists (functions, reward, health)
         """
         await self._ensure_initialized()
 
         try:
-            # Build the functions/list endpoint URL
-            functions_list_url = f"{self.aenv_functions_base_url}/list"
+            client = await self._get_mcp_client()
+            async with client:
+                transport = client.transport
+                if isinstance(transport, StreamableHttpTransport):
+                    functions_list_url = functions_list_url_from_mcp_url(
+                        transport.url, self.aenv_functions_base_url
+                    )
+                    headers = {**(transport.headers or {}), **self.proxy_headers}
+                    logger.info(
+                        f"{self._log_prefix()} Listing functions via {functions_list_url} "
+                        f"headers={headers}"
+                    )
+                    async with httpx.AsyncClient(
+                        timeout=self.timeout,
+                        follow_redirects=True,
+                    ) as http_client:
+                        response = await http_client.get(
+                            functions_list_url,
+                            headers=headers,
+                        )
+                        response.raise_for_status()
+                        body = response.json()
+                    if not body.get("success", False):
+                        raise EnvironmentError(body.get("error", "Unknown error"))
+                    result = body.get("data", {})
+                else:
+                    result = await self._call_function(
+                        f"{self.aenv_functions_base_url}/list",
+                        arguments={},
+                        method="GET",
+                        ensure_initialized=False,
+                    )
 
-            # Call the endpoint using _call_function
-            # _call_function returns result.get("data", {}), so result is already the data part
-            result = await self._call_function(
-                functions_list_url,
-                arguments={},
-                method="GET",
-                ensure_initialized=False,  # Already initialized above
-            )
-
-            # _call_function already extracts the "data" field, so result should be the function data directly
-            # Handle both cases: direct data or wrapped in "data" key
             if isinstance(result, dict):
-                # If wrapped in "data" key, extract it
                 if "data" in result and isinstance(result["data"], dict):
                     function_data = result["data"]
                 else:
                     function_data = result
 
-                # Log the result
                 total = function_data.get("total", 0)
                 logger.info(
                     f"{self._log_prefix()} Found {total} functions in environment {self.env_name}"
                 )
                 return function_data
 
-            # Fallback: return as-is
             logger.warning(
                 f"{self._log_prefix()} Unexpected response format from list_functions: {result}"
             )
