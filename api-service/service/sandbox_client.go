@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	template := s.resolveTemplate(req)
 	timeout := s.resolveTimeout(req)
 	envVars := s.resolveEnvVars(req)
+	servicePort := s.resolveServicePort(req)
 
 	owner := ""
 	if req.Owner != "" {
@@ -130,6 +132,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		CreatedAt:     time.Now(),
 		Template:      template,
 		McpURL:        mcpURL,
+		ServicePort:   servicePort,
 		TunnelHeaders: tunnelHeaders,
 	}
 	storeTTL := time.Duration(timeout) * time.Second
@@ -147,14 +150,14 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	}
 
 	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, tunnelHeaders, mcpToken)
+	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, servicePort, tunnelHeaders, mcpToken)
 
 	instance := models.NewEnvInstanceWithStatus(
 		sandboxID,
 		req,
 		models.EnvInstanceStatusRunning,
 		mcpURL,
-		"",
+		strconv.Itoa(servicePort),
 	)
 	instance.McpURL = mcpURL
 	instance.McpToken = mcpToken
@@ -332,6 +335,39 @@ func (s *SandboxEnvInstanceService) resolveEnvVars(env *backend.Env) map[string]
 		}
 	}
 	return nil
+}
+
+func (s *SandboxEnvInstanceService) resolveServicePort(env *backend.Env) int {
+	if env == nil || env.DeployConfig == nil {
+		return DefaultSandboxServicePort
+	}
+	rawService, ok := env.DeployConfig["service"]
+	if !ok {
+		return DefaultSandboxServicePort
+	}
+	serviceMap, ok := rawService.(map[string]interface{})
+	if !ok {
+		return DefaultSandboxServicePort
+	}
+	rawPort, ok := serviceMap["port"]
+	if !ok {
+		return DefaultSandboxServicePort
+	}
+	switch v := rawPort.(type) {
+	case int:
+		return normalizeSandboxServicePort(v)
+	case int32:
+		return normalizeSandboxServicePort(int(v))
+	case int64:
+		return normalizeSandboxServicePort(int(v))
+	case float64:
+		return normalizeSandboxServicePort(int(v))
+	case string:
+		if port, err := strconv.Atoi(v); err == nil {
+			return normalizeSandboxServicePort(port)
+		}
+	}
+	return DefaultSandboxServicePort
 }
 
 func (s *SandboxEnvInstanceService) resolveMcpConfig(env *backend.Env) []sandbox.McpServerConfig {

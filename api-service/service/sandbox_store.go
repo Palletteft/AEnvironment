@@ -24,6 +24,7 @@ type SandboxInstanceInfo struct {
 	CreatedAt     time.Time         `json:"created_at"`
 	Template      string            `json:"template"`
 	McpURL        string            `json:"mcp_url"`
+	ServicePort   int               `json:"service_port"`
 	TunnelHeaders map[string]string `json:"tunnel_headers"`
 }
 

@@ -119,6 +119,28 @@ func TestResolveEnvVars_Nil(t *testing.T) {
 	}
 }
 
+// --- resolveServicePort ---
+
+func TestResolveServicePort_FromDeployConfig(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{
+			"service": map[string]interface{}{"port": 9001},
+		},
+	}
+	if got := svc.resolveServicePort(env); got != 9001 {
+		t.Errorf("expected 9001, got %d", got)
+	}
+}
+
+func TestResolveServicePort_Default(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{}
+	if got := svc.resolveServicePort(env); got != DefaultSandboxServicePort {
+		t.Errorf("expected %d, got %d", DefaultSandboxServicePort, got)
+	}
+}
+
 // --- resolveMcpConfig ---
 
 func TestResolveMcpConfig_StdioServer(t *testing.T) {
@@ -281,10 +303,10 @@ func TestCreateOptionsBuilding(t *testing.T) {
 			{Type: "image", Content: "harbor.example.com/sandbox-demo:1.1.0"},
 		},
 		DeployConfig: map[string]interface{}{
-			"sandbox_template":     "base",
-			"ttl":                  "60m",
+			"sandbox_template":      "base",
+			"ttl":                   "60m",
 			"environment_variables": map[string]interface{}{"envNAME": "sandbox-demo", "envversion": "1.1.0"},
-			"owner":                "api-caller",
+			"owner":                 "api-caller",
 		},
 	}
 

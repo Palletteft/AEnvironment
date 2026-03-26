@@ -88,7 +88,7 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 			isSandbox = true
 		}
 		if isSandbox {
-			if tunnelHeaders := g.sandboxRegistry.GetTunnelHeaders(instanceID); tunnelHeaders != nil {
+			if tunnelHeaders := g.sandboxRegistry.GetTunnelHeadersForPath(instanceID, path); tunnelHeaders != nil {
 				for k, v := range tunnelHeaders {
 					c.Request.Header.Set(k, v)
 				}
