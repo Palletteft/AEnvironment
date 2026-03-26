@@ -47,6 +47,16 @@ project/
 └──────────────────────────────────────────────────────┘
 ```
 
+## Sandbox 自定义镜像约定（可选）
+
+若将环境部署到 **Agent Sandbox** 并使用官方基础镜像（如 `sts_ai_agent_sandbox/base`）构建自定义镜像，请遵循平台文档（含健康检查端口 **49999 / 50005**）：
+
+- **不要**在 Dockerfile 中覆盖 `CMD` 或 `ENTRYPOINT`，否则基础镜像内的健康检查 HTTP 服务无法启动，平台会一直判定不健康。
+- 最终以 **`USER user`** 结尾；业务文件放在 **`/home/user/`** 下（如 `/home/user/app`）。
+- 中间安装步骤使用 `USER root`，安装完成后再 `USER user`。
+
+本地默认模板使用 `ai-infra/base` 并包含 `CMD` 以启动 `aenv.main`，适用于**非**上述 Sandbox 约束的构建；若你专门为 Sandbox 构建，请按上述规则单独维护 Dockerfile。
+
 ## 快速开始
 
 > https://compass.llm.test.shopee.io/astrolabe/documentation/aenv
