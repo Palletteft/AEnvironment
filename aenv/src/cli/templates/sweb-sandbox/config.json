@@ -1,0 +1,43 @@
+{
+  "name": "sweb-sandbox",
+  "description": "AEnv sandbox wrapper for a SWE-bench sweb.eval image",
+  "version": "1.0.0",
+  "tags": [
+    "sandbox",
+    "swebench",
+    "sweb"
+  ],
+  "status": "Ready",
+  "owner": "LLM Team",
+  "codeUrl": "",
+  "artifacts": [],
+  "buildConfig": {
+    "dockerfile": "./Dockerfile",
+    "type": "sandbox"
+  },
+  "testConfig": {
+    "script": ""
+  },
+  "deployConfig": {
+    "backend": "sandbox",
+    "sandbox_template": "base",
+    "cpu": "2",
+    "memory": "4Gi",
+    "os": "linux",
+    "ephemeralStorage": "10Gi",
+    "environmentVariables": {
+      "SWEB_HOME": "/home/user/sweb",
+      "TESTBED_PATH": "/home/user/sweb/testbed",
+      "CONDA_DIR": "/opt/miniconda3"
+    },
+    "service": {
+      "replicas": 1,
+      "port": 8081,
+      "enableStorage": false,
+      "storageName": "aenv",
+      "storageSize": "10Gi",
+      "mountPath": "/home/admin/data"
+    }
+  }
+}
+
