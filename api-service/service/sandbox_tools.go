@@ -272,6 +272,13 @@ func (r *SandboxRegistry) GetTunnelHeadersForPath(sandboxID string, path string)
 	return nil
 }
 
+func (r *SandboxRegistry) GetTunnelHeadersForCustomMCP(sandboxID string) map[string]string {
+	if entry := r.getEntry(sandboxID); entry != nil {
+		return entry.headersForCustomMCP()
+	}
+	return nil
+}
+
 func (r *SandboxRegistry) GetMcpToken(sandboxID string) string {
 	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.mcpToken
@@ -308,6 +315,12 @@ func (e *sandboxEntry) headersForPath(path string) map[string]string {
 		port = sandbox.McpPort
 	}
 	headers["X-Sandbox-Port"] = fmt.Sprintf("%d", port)
+	return headers
+}
+
+func (e *sandboxEntry) headersForCustomMCP() map[string]string {
+	headers := cloneHeaders(e.tunnelHeaders)
+	headers["X-Sandbox-Port"] = fmt.Sprintf("%d", e.servicePort)
 	return headers
 }
 
