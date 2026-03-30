@@ -78,7 +78,7 @@ def validate_env_name(name: str) -> tuple[bool, str]:
 @click.option(
     "--template",
     "-t",
-    type=click.Choice(["default"]),
+    type=click.Choice(["default", "sweb-sandbox"]),
     help="Scaffolding template selection",
     default="default",
 )
