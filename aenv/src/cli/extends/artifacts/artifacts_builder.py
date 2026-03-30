@@ -38,6 +38,7 @@ class ArtifactBuildContext:
     registry: Optional[str] = None
     namespace: Optional[str] = None
     push_required: Optional[bool] = False
+    remove_after_push: Optional[bool] = False
 
 
 class ArtifactBuilder(ABC):
@@ -150,6 +151,8 @@ class DockerArtifactBuilder(ArtifactBuilder):
             if self.config.get("cosign_key_path"):
                 image_refs = [f"{image_name}:{tag}" for tag in tags]
                 self._cosign_sign(image_refs)
+            if ctx.remove_after_push:
+                self._remove_local_image(image_name, tags)
 
     def _get_dockerfile_path(self, ctx: ArtifactBuildContext) -> str:
         """Get the absolute path to the Dockerfile.
@@ -501,6 +504,22 @@ class DockerArtifactBuilder(ArtifactBuilder):
             if proc.returncode != 0:
                 raise RuntimeError(f"Cosign signing failed for {ref} (exit {proc.returncode})")
             print(f"Successfully signed: {ref}")
+
+    def _remove_local_image(self, image_name: str, tags: list[str]):
+        """Remove local Docker images after successful push to free up disk space.
+
+        Args:
+            image_name: Base name of the image (with registry/namespace).
+            tags: List of tags to remove.
+        """
+        for tag in tags:
+            full_image_name = f"{image_name}:{tag}"
+            print(f"Removing local image: {full_image_name}")
+            try:
+                self.docker_client.images.remove(full_image_name, force=False, noprune=False)
+                print(f"Removed local image: {full_image_name}")
+            except Exception as e:
+                print(f"Warning: failed to remove local image {full_image_name}: {e}")
 
 
 SANDBOX_PLATFORM = "linux/amd64"

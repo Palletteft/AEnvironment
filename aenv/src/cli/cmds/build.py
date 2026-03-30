@@ -138,6 +138,12 @@ class BuildProgressTracker:
     default=None,
     help="Override build type (local or remote). Takes highest precedence over config files.",
 )
+@click.option(
+    "--remove-after-push",
+    is_flag=True,
+    default=False,
+    help="Remove local image after it has been pushed to the registry.",
+)
 @pass_config
 def build(
     cfg: Config,
@@ -150,6 +156,7 @@ def build(
     push,
     dockerfile,
     build_type_override,
+    remove_after_push,
 ):
     """
     Build Docker images with real-time progress display.
@@ -205,6 +212,7 @@ def build(
             image_tag=image_tag,
             build_config=build_config,
             env_build_config=env_build_config,
+            push=push,
         )
         return
     # ──────────────────────────────────────────────────────────────────────────
@@ -258,6 +266,7 @@ def build(
         push_required=push,
         namespace=namespace,
         platform=platform,
+        remove_after_push=remove_after_push,
     )
 
     # Initialize progress tracker
@@ -369,6 +378,15 @@ def _load_env_config() -> Dict[str, Any]:
     return config
 
 
+def _save_env_config(env_config):
+    """Write env_config back to config.json in current directory."""
+    config_path = Path(".").resolve() / "config.json"
+    if not config_path.exists():
+        raise click.Abort("config.json does not exist in current directory")
+    with open(config_path, "w+") as f:
+        f.write(json.dumps(env_config, indent=4))
+
+
 def _refresh_env_artifact(env_config, artifact):
     """Refresh build configuration to config.json in current directory.
 
@@ -395,7 +413,7 @@ def _refresh_env_artifact(env_config, artifact):
         f.write(json.dumps(env_config, indent=4))
 
 
-def _run_remote_bot_build(console, work_path, image_name, image_tag, build_config, env_build_config):
+def _run_remote_bot_build(console, work_path, image_name, image_tag, build_config, env_build_config, push=False):
     """Upload source to USS then trigger remote build_bot and stream logs.
 
     This is the remote build path: no local Docker required.
@@ -438,6 +456,9 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
         raise click.Abort()
     uss_url = result.dest_url
     console.print(f"[green]Uploaded:[/green] {uss_url}")
+    # Persist the USS URL into config.json so `aenv push` can reuse it
+    env_build_config["codeUrl"] = uss_url
+    _save_env_config(env_build_config)
     console.print()
 
     # Step 2: trigger remote build and stream logs
@@ -453,7 +474,7 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
         namespace=SANDBOX_REGISTRY_NAMESPACE,
         platform=SANDBOX_PLATFORM,
         build_config=build_config,
-        push_required=True,
+        push_required=push,
     )
     start_time = time.time()
     try:
