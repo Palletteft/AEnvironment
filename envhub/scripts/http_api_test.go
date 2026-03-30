@@ -195,6 +195,54 @@ func TestHTTP_SearchEnvs(t *testing.T) {
 	t.Logf("GET /env/search 验证通过: pageSize=%d", r.Data.PageSize)
 }
 
+// TestHTTP_ListEnvTags 验证 GET /env/tags 返回去重标签列表
+func TestHTTP_ListEnvTags(t *testing.T) {
+	nameA := fmt.Sprintf("tags-test-a-%d", time.Now().UnixNano())
+	nameB := fmt.Sprintf("tags-test-b-%d", time.Now().UnixNano())
+
+	httpPost(t, "/env", map[string]interface{}{
+		"name":    nameA,
+		"version": "1.0.0",
+		"tags":    []string{"shared-tag", "unique-tag-a"},
+	})
+	httpPost(t, "/env", map[string]interface{}{
+		"name":    nameB,
+		"version": "1.0.0",
+		"tags":    []string{"shared-tag", "unique-tag-b"},
+	})
+
+	resp, body := httpGet(t, "/env/tags")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /env/tags status=%d body=%s", resp.StatusCode, string(body))
+	}
+
+	var r struct {
+		Success bool     `json:"success"`
+		Data    []string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if !r.Success {
+		t.Fatal("success=false")
+	}
+
+	seen := make(map[string]int)
+	for _, tag := range r.Data {
+		seen[tag]++
+	}
+	for _, tag := range []string{"shared-tag", "unique-tag-a", "unique-tag-b"} {
+		if seen[tag] == 0 {
+			t.Fatalf("tag %q not found in response: %v", tag, r.Data)
+		}
+		if seen[tag] > 1 {
+			t.Fatalf("tag %q duplicated in response: %v", tag, r.Data)
+		}
+	}
+
+	t.Logf("GET /env/tags 验证通过: tags=%v", r.Data)
+}
+
 func TestHTTP_CreateEnv(t *testing.T) {
 	// 使用时间戳避免重复创建冲突
 	name := fmt.Sprintf("api-test-%d", time.Now().Unix())

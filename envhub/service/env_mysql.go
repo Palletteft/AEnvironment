@@ -442,3 +442,28 @@ func (s *MySQLEnvStorage) ListVersionsByName(ctx context.Context, name string) (
 func (s *MySQLEnvStorage) Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error) {
 	return nil, fmt.Errorf("mysql env storage does not support watch")
 }
+
+// ListDistinctTags returns all distinct non-empty tags using a SQL-level JSON expansion.
+func (s *MySQLEnvStorage) ListDistinctTags(ctx context.Context) ([]string, error) {
+	database := db.Client.GetReadDB(ctx)
+	var tags []string
+
+	query := `
+SELECT DISTINCT jt.tag
+FROM env_environment e
+JOIN JSON_TABLE(
+  e.tags,
+  '$[*]' COLUMNS (
+    tag VARCHAR(255) PATH '$'
+  )
+) AS jt
+WHERE jt.tag IS NOT NULL AND jt.tag <> ''
+ORDER BY jt.tag
+`
+
+	if err := database.Raw(query).Scan(&tags).Error; err != nil {
+		return nil, fmt.Errorf("failed to list distinct tags: %w", err)
+	}
+
+	return tags, nil
+}
