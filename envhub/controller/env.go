@@ -18,6 +18,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,6 +40,10 @@ type EnvController struct {
 	ossStorage   service.OssService
 	ciTrigger    service.CITrigger
 	toolsTrigger service.ToolsDiscoveryTrigger
+}
+
+type distinctTagLister interface {
+	ListDistinctTags(ctx context.Context) ([]string, error)
 }
 
 func NewEnvController(storage service.EnvStorage, ossStorage service.OssService, ciTrigger service.CITrigger, toolsTrigger service.ToolsDiscoveryTrigger) *EnvController {
@@ -66,6 +71,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 
 	// Search environments - 前端：按 name、tag 搜索，游标分页
 	r.GET("/env/search", ctrl.SearchEnvs)
+
+	// Get all distinct tags - 前端：标签筛选
+	r.GET("/env/tags", ctrl.ListEnvTags)
 
 	// Create environment
 	r.POST("/env", ctrl.CreateEnv)
@@ -647,6 +655,47 @@ func parsePageSize(c *gin.Context) int {
 		}
 	}
 	return pageSize
+}
+
+// ListEnvTags 返回当前所有环境的去重标签列表
+// GET /env/tags
+func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
+	if tagLister, ok := ctrl.storage.(distinctTagLister); ok {
+		tags, err := tagLister.ListDistinctTags(c.Request.Context())
+		if err != nil {
+			models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		models.JSONSuccess(c, tags)
+		return
+	}
+
+	tagSet := make(map[string]struct{})
+
+	err := ctrl.storage.ListAllChunked(c.Request.Context(), nil, 1000, func(envs []*models.Env) error {
+		for _, env := range envs {
+			for _, tag := range env.Tags {
+				tag = strings.TrimSpace(tag)
+				if tag == "" {
+					continue
+				}
+				tagSet[tag] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	tags := make([]string, 0, len(tagSet))
+	for tag := range tagSet {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+
+	models.JSONSuccess(c, tags)
 }
 
 // compareVersion 语义版本比较: a < b 返回 -1, a == b 返回 0, a > b 返回 1
