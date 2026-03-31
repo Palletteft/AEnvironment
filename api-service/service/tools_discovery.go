@@ -1,11 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"time"
 
+	apimodels "api-service/models"
 	backend "envhub/models"
 
 	"github.com/mark3labs/mcp-go/client"
@@ -19,12 +24,14 @@ import (
 type ToolsDiscoveryService struct {
 	serviceRegistry *EnvInstanceServiceRegistry
 	backendClient   *BackendClient
+	sandboxRegistry *SandboxRegistry
 }
 
-func NewToolsDiscoveryService(serviceRegistry *EnvInstanceServiceRegistry, backendClient *BackendClient) *ToolsDiscoveryService {
+func NewToolsDiscoveryService(serviceRegistry *EnvInstanceServiceRegistry, backendClient *BackendClient, sandboxRegistry *SandboxRegistry) *ToolsDiscoveryService {
 	return &ToolsDiscoveryService{
 		serviceRegistry: serviceRegistry,
 		backendClient:   backendClient,
+		sandboxRegistry: sandboxRegistry,
 	}
 }
 
@@ -80,7 +87,19 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	}
 
 	// Wait for the container to become healthy before calling MCP
-	if healthURL != "" {
+	if env.Backend == "sandbox" {
+		headers := map[string]string{}
+		if s.sandboxRegistry != nil {
+			headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+		}
+		log.Infof("tools discovery [%s]: waiting for sandbox service health via %s", envKey, mcpURL)
+		if err := waitForSandboxHealthy(ctx, mcpURL, instance.McpToken, headers, 90*time.Second); err != nil {
+			log.Warnf("tools discovery [%s]: sandbox service health check timed out: %v", envKey, err)
+			s.setStatus(env, "Failed")
+			return
+		}
+		log.Infof("tools discovery [%s]: sandbox service is healthy", envKey)
+	} else if healthURL != "" {
 		log.Infof("tools discovery [%s]: waiting for health check at %s", envKey, healthURL)
 		if err := waitForHealthy(ctx, healthURL, 90*time.Second); err != nil {
 			log.Warnf("tools discovery [%s]: health check timed out: %v", envKey, err)
@@ -91,7 +110,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	}
 
 	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
-	customTools, err := listMCPTools(ctx, mcpURL, instance.McpToken)
+	customTools, err := s.listTools(ctx, env.Backend, instance, mcpURL)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
 		customTools = nil
@@ -137,6 +156,82 @@ func (s *ToolsDiscoveryService) setStatus(env *backend.Env, status string) {
 		log.Warnf("tools discovery [%s-%s]: failed to update status to %s: %v",
 			env.Name, env.Version, status, err)
 	}
+}
+
+func waitForSandboxHealthy(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration) error {
+	return waitForSandboxHealthyWithClient(ctx, mcpURL, mcpToken, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
+}
+
+func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
+	healthURL, err := sandboxHealthURLFromMCPURL(mcpURL)
+	if err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(timeout)
+	for attempt := 0; ; attempt++ {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("sandbox health check timed out after %s", timeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+		if reqErr != nil {
+			return fmt.Errorf("create sandbox health request: %w", reqErr)
+		}
+		if mcpToken != "" {
+			req.Header.Set("Authorization", "Bearer "+mcpToken)
+		}
+		for k, v := range tunnelHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, doErr := httpClient.Do(req)
+		if doErr == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				log.Debugf("[sandbox-health] attempt=%d url=%s -> 200 OK", attempt+1, healthURL)
+				return nil
+			}
+			log.Debugf("[sandbox-health] attempt=%d url=%s -> status=%d, retrying...", attempt+1, healthURL, resp.StatusCode)
+		} else {
+			log.Debugf("[sandbox-health] attempt=%d url=%s -> err=%v, retrying...", attempt+1, healthURL, doErr)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func sandboxHealthURLFromMCPURL(mcpURL string) (string, error) {
+	parsed, err := url.Parse(mcpURL)
+	if err != nil {
+		return "", fmt.Errorf("parse sandbox mcp url: %w", err)
+	}
+	parsed.Path = "/health"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
+func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, instance *apimodels.EnvInstance, mcpURL string) ([]mcp.Tool, error) {
+	if backend == "sandbox" {
+		return s.listSandboxMCPTools(ctx, instance)
+	}
+	mcpToken := ""
+	if instance != nil {
+		mcpToken = instance.McpToken
+	}
+	return listMCPTools(ctx, mcpURL, mcpToken)
 }
 
 func getSandboxTemplate(env *backend.Env) string {
@@ -237,4 +332,143 @@ func doListTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, erro
 	}
 
 	return result.Tools, nil
+}
+
+func (s *ToolsDiscoveryService) listSandboxMCPTools(ctx context.Context, instance *apimodels.EnvInstance) ([]mcp.Tool, error) {
+	if instance == nil {
+		return nil, fmt.Errorf("sandbox instance is nil")
+	}
+	if instance.McpURL == "" {
+		return nil, fmt.Errorf("sandbox instance mcp url is empty")
+	}
+
+	headers := map[string]string{}
+	if s.sandboxRegistry != nil {
+		headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+	}
+
+	const maxRetries = 3
+	var lastErr error
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		if attempt > 0 {
+			wait := time.Duration(attempt*3) * time.Second
+			log.Debugf("sandbox tools discovery: retry attempt %d, waiting %s before next try", attempt+1, wait)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+
+		tools, err := doListSandboxTools(ctx, instance.McpURL, instance.McpToken, headers)
+		if err != nil {
+			lastErr = err
+			log.Debugf("sandbox tools discovery: attempt %d/%d failed for %s: %v", attempt+1, maxRetries, instance.ID, err)
+			continue
+		}
+		return tools, nil
+	}
+	return nil, fmt.Errorf("all %d sandbox retries failed: %w", maxRetries, lastErr)
+}
+
+func doListSandboxTools(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string) ([]mcp.Tool, error) {
+	return doListSandboxToolsWithClient(ctx, mcpURL, mcpToken, tunnelHeaders, &http.Client{Timeout: 15 * time.Second})
+}
+
+func doListSandboxToolsWithClient(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, httpClient *http.Client) ([]mcp.Tool, error) {
+	session := &toolsDiscoveryMCPSession{
+		url:           mcpURL,
+		mcpToken:      mcpToken,
+		tunnelHeaders: cloneHeaders(tunnelHeaders),
+		client:        httpClient,
+	}
+
+	if _, err := session.send(ctx, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"aenv-tools-discovery","version":"1.0.0"}}}`); err != nil {
+		return nil, fmt.Errorf("initialize: %w", err)
+	}
+	if _, err := session.send(ctx, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); err != nil {
+		log.Debugf("sandbox tools discovery: notifications/initialized failed: %v", err)
+	}
+
+	data, err := session.send(ctx, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	if err != nil {
+		return nil, fmt.Errorf("tools/list: %w", err)
+	}
+
+	var rpcResp struct {
+		Result struct {
+			Tools []mcp.Tool `json:"tools"`
+		} `json:"result"`
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &rpcResp); err != nil {
+		return nil, fmt.Errorf("parse tools/list response: %w", err)
+	}
+	if rpcResp.Error != nil {
+		return nil, fmt.Errorf("rpc error [%d]: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+
+	return rpcResp.Result.Tools, nil
+}
+
+type toolsDiscoveryMCPSession struct {
+	url           string
+	mcpToken      string
+	sessionID     string
+	tunnelHeaders map[string]string
+	client        *http.Client
+}
+
+func (s *toolsDiscoveryMCPSession) send(ctx context.Context, body string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader([]byte(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if s.mcpToken != "" {
+		req.Header.Set("Authorization", "Bearer "+s.mcpToken)
+	}
+	if s.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", s.sessionID)
+	}
+	for k, v := range s.tunnelHeaders {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+		s.sessionID = sid
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, truncateBody(data))
+	}
+
+	return extractMCPResponseData(data, resp.Header.Get("Content-Type")), nil
+}
+
+func extractMCPResponseData(data []byte, contentType string) []byte {
+	if contentType != "text/event-stream" && contentType != "text/event-stream; charset=utf-8" {
+		return data
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if bytes.HasPrefix(line, []byte("data:")) {
+			return bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		}
+	}
+	return data
 }

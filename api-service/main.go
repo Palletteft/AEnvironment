@@ -142,7 +142,7 @@ func main() {
 	// local backend (always available)
 	serviceRegistry.Register("local", service.NewDockerEnvInstanceService())
 
-	envInstanceController := controller.NewEnvInstanceController(serviceRegistry, backendClient, redisClient)
+	envInstanceController := controller.NewEnvInstanceController(serviceRegistry, backendClient, redisClient, sandboxRegistry)
 
 	// Main route configuration
 	mainRouter.POST("/env-instance",
