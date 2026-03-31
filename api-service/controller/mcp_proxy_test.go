@@ -1,14 +1,18 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
 
 	"api-service/constants"
+	"api-service/service"
 
+	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/gin-gonic/gin"
 )
 
@@ -67,5 +71,71 @@ func TestMCPGatewayHTTPProxyRewritesHostHeader(t *testing.T) {
 	}
 	if got.Path != "/functions/list" {
 		t.Fatalf("expected proxied path %q, got %q", "/functions/list", got.Path)
+	}
+}
+
+func TestSandboxProxyToolsListUsesServicePortForCustomTools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var seenPorts []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPorts = append(seenPorts, r.Header.Get("X-Sandbox-Port"))
+		body, _ := io.ReadAll(r.Body)
+
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"custom","version":"1.0.0"}}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"open-web:open_web"}]}}`))
+		default:
+			t.Fatalf("unexpected method received by backend: %s", req.Method)
+		}
+	}))
+	defer backend.Close()
+
+	registry := service.NewSandboxRegistry(nil, sandbox.ConnectionConfig{})
+	registry.Register(
+		"sb-1",
+		nil,
+		[]string{service.CapabilityCommands, service.CapabilityFilesystem},
+		backend.URL,
+		8081,
+		map[string]string{
+			"X-Sandbox-ID":    "sandbox-1",
+			"X-Access-Token":  "token-1",
+			"X-Sandbox-Port":  "50005",
+		},
+		"mcp-token",
+	)
+
+	gateway := &MCPGateway{sandboxRegistry: registry}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
+	req.Header.Set(constants.HeaderEnvInstanceID, "sb-1")
+	req.Header.Set("X-Sandbox-Port", "50005")
+	c.Request = req
+
+	tools := gateway.proxyToolsList(c, backend.URL, nil, "sb-1")
+	if len(tools) != 1 {
+		t.Fatalf("expected 1 custom tool, got %d", len(tools))
+	}
+
+	if len(seenPorts) == 0 {
+		t.Fatalf("expected backend to receive requests")
+	}
+	for _, port := range seenPorts {
+		if port != "8081" {
+			t.Fatalf("expected all custom MCP requests to use service port 8081, got %q (seen=%v)", port, seenPorts)
+		}
 	}
 }
