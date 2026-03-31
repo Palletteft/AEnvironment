@@ -79,12 +79,14 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 
 	tools, err := doListSandboxToolsWithClient(
 		context.Background(),
-		"http://sandbox.test/mcp",
-		"mcp-token",
-		map[string]string{
-			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
-			"X-Sandbox-Port": "8081",
+		&SandboxResolvedRoute{
+			URL: "http://sandbox.test/mcp",
+			Headers: map[string]string{
+				"Authorization":  "Bearer mcp-token",
+				"X-Sandbox-ID":   "sandbox-1",
+				"X-Access-Token": "token-1",
+				"X-Sandbox-Port": "8081",
+			},
 		},
 		httpClient,
 	)
@@ -115,6 +117,45 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 		if sandboxID != "sandbox-1" {
 			t.Fatalf("expected sandbox id header sandbox-1, got %q (seen=%v)", sandboxID, seenSandboxIDs)
 		}
+	}
+}
+
+func TestSandboxRouteContextResolveRoute(t *testing.T) {
+	routeContext := &SandboxRouteContext{
+		SandboxID:   "sandbox-1",
+		Template:    "mcp-gateway",
+		McpURL:      "https://sandbox.example.com/mcp",
+		McpToken:    "mcp-token",
+		ServicePort: 8081,
+		TunnelHeaders: map[string]string{
+			"X-Sandbox-ID":   "sandbox-1",
+			"X-Access-Token": "token-1",
+		},
+	}
+
+	serversRoute, err := routeContext.ResolveRoute(SandboxRouteIntentGatewayServers)
+	if err != nil {
+		t.Fatalf("ResolveRoute(gateway_servers) returned error: %v", err)
+	}
+	if serversRoute.URL != "https://sandbox.example.com/api/servers" {
+		t.Fatalf("expected gateway servers URL, got %q", serversRoute.URL)
+	}
+	if got := serversRoute.Headers["X-Sandbox-Port"]; got != "50005" {
+		t.Fatalf("expected MCP port 50005 for gateway servers, got %q", got)
+	}
+	if got := serversRoute.Headers["Authorization"]; got != "Bearer mcp-token" {
+		t.Fatalf("expected bearer token, got %q", got)
+	}
+
+	customRoute, err := routeContext.ResolveRoute(SandboxRouteIntentCustomServiceMCP)
+	if err != nil {
+		t.Fatalf("ResolveRoute(custom_service_mcp) returned error: %v", err)
+	}
+	if customRoute.URL != "https://sandbox.example.com/mcp" {
+		t.Fatalf("expected custom MCP URL, got %q", customRoute.URL)
+	}
+	if got := customRoute.Headers["X-Sandbox-Port"]; got != "8081" {
+		t.Fatalf("expected service port 8081 for custom MCP, got %q", got)
 	}
 }
 
@@ -167,15 +208,17 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 	}
 
 	err := waitForSandboxHealthyWithClient(
-		context.Background(),
-		"https://sandbox.example.com/mcp",
-		"mcp-token",
-		map[string]string{
-			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
-			"X-Sandbox-Port": "8081",
+		&SandboxResolvedRoute{
+			URL: "https://sandbox.example.com/health",
+			Headers: map[string]string{
+				"Authorization":  "Bearer mcp-token",
+				"X-Sandbox-ID":   "sandbox-1",
+				"X-Access-Token": "token-1",
+				"X-Sandbox-Port": "8081",
+			},
 		},
 		4*time.Second,
+		context.Background(),
 		httpClient,
 	)
 	if err != nil {
@@ -236,15 +279,17 @@ func TestWaitForSandboxMCPServersReadyUsesGatewayHeaders(t *testing.T) {
 	}
 
 	err := waitForSandboxMCPServersReadyWithClient(
-		context.Background(),
-		"https://sandbox.example.com/mcp",
-		"mcp-token",
-		map[string]string{
-			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
-			"X-Sandbox-Port": "50005",
+		&SandboxResolvedRoute{
+			URL: "https://sandbox.example.com/api/servers",
+			Headers: map[string]string{
+				"Authorization":  "Bearer mcp-token",
+				"X-Sandbox-ID":   "sandbox-1",
+				"X-Access-Token": "token-1",
+				"X-Sandbox-Port": "50005",
+			},
 		},
 		4*time.Second,
+		context.Background(),
 		httpClient,
 	)
 	if err != nil {
@@ -288,15 +333,17 @@ func TestWaitForSandboxMCPServersReadyFailsWhenAllServersFail(t *testing.T) {
 	}
 
 	err := waitForSandboxMCPServersReadyWithClient(
-		context.Background(),
-		"https://sandbox.example.com/mcp",
-		"mcp-token",
-		map[string]string{
-			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
-			"X-Sandbox-Port": "50005",
+		&SandboxResolvedRoute{
+			URL: "https://sandbox.example.com/api/servers",
+			Headers: map[string]string{
+				"Authorization":  "Bearer mcp-token",
+				"X-Sandbox-ID":   "sandbox-1",
+				"X-Access-Token": "token-1",
+				"X-Sandbox-Port": "50005",
+			},
 		},
 		4*time.Second,
+		context.Background(),
 		httpClient,
 	)
 	if err == nil {

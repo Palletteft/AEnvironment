@@ -262,38 +262,58 @@ func (r *SandboxRegistry) GetBuiltinTools(sandboxID string) []mcp.Tool {
 }
 
 func (r *SandboxRegistry) GetMcpURL(sandboxID string) string {
-	if entry := r.getEntry(sandboxID); entry != nil {
-		return entry.mcpURL
+	if ctx := r.GetRouteContext(sandboxID); ctx != nil {
+		return ctx.McpURL
 	}
 	return ""
 }
 
 func (r *SandboxRegistry) GetTunnelHeadersForPath(sandboxID string, path string) map[string]string {
-	if entry := r.getEntry(sandboxID); entry != nil {
-		return entry.headersForPath(path)
+	if ctx := r.GetRouteContext(sandboxID); ctx != nil {
+		route, err := ctx.ResolvePath(path)
+		if err == nil {
+			return route.Headers
+		}
 	}
 	return nil
 }
 
 func (r *SandboxRegistry) GetTunnelHeadersForCustomMCP(sandboxID string) map[string]string {
-	if entry := r.getEntry(sandboxID); entry != nil {
-		return entry.headersForCustomMCP()
+	if ctx := r.GetRouteContext(sandboxID); ctx != nil {
+		route, err := ctx.ResolveRoute(SandboxRouteIntentCustomServiceMCP)
+		if err == nil {
+			return route.Headers
+		}
 	}
 	return nil
 }
 
 func (r *SandboxRegistry) GetMcpToken(sandboxID string) string {
-	if entry := r.getEntry(sandboxID); entry != nil {
-		return entry.mcpToken
+	if ctx := r.GetRouteContext(sandboxID); ctx != nil {
+		return ctx.McpToken
 	}
 	return ""
 }
 
 func (r *SandboxRegistry) GetTemplate(sandboxID string) string {
-	if entry := r.getEntry(sandboxID); entry != nil {
-		return entry.template
+	if ctx := r.GetRouteContext(sandboxID); ctx != nil {
+		return ctx.Template
 	}
 	return ""
+}
+
+func (r *SandboxRegistry) GetRouteContext(sandboxID string) *SandboxRouteContext {
+	if entry := r.getEntry(sandboxID); entry != nil {
+		return &SandboxRouteContext{
+			SandboxID:     sandboxID,
+			Template:      entry.template,
+			McpURL:        entry.mcpURL,
+			McpToken:      entry.mcpToken,
+			ServicePort:   entry.servicePort,
+			TunnelHeaders: cloneHeaders(entry.tunnelHeaders),
+		}
+	}
+	return nil
 }
 
 func cloneHeaders(headers map[string]string) map[string]string {
