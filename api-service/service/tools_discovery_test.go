@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuiltinCapabilitiesWhenDeployHasNoSandboxCapabilities(t *testing.T) {
@@ -108,6 +109,77 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 	for _, auth := range seenAuth {
 		if auth != "Bearer mcp-token" {
 			t.Fatalf("expected bearer token on all requests, got %q (seen=%v)", auth, seenAuth)
+		}
+	}
+	for _, sandboxID := range seenSandboxIDs {
+		if sandboxID != "sandbox-1" {
+			t.Fatalf("expected sandbox id header sandbox-1, got %q (seen=%v)", sandboxID, seenSandboxIDs)
+		}
+	}
+}
+
+func TestSandboxHealthURLFromMCPURL(t *testing.T) {
+	got, err := sandboxHealthURLFromMCPURL("https://sandbox.example.com/mcp")
+	if err != nil {
+		t.Fatalf("sandboxHealthURLFromMCPURL returned error: %v", err)
+	}
+	if got != "https://sandbox.example.com/health" {
+		t.Fatalf("expected https://sandbox.example.com/health, got %q", got)
+	}
+}
+
+func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
+	var seenPorts []string
+	var seenSandboxIDs []string
+	var seenPaths []string
+	attempts := 0
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			seenPorts = append(seenPorts, r.Header.Get("X-Sandbox-Port"))
+			seenSandboxIDs = append(seenSandboxIDs, r.Header.Get("X-Sandbox-ID"))
+			seenPaths = append(seenPaths, r.URL.Path)
+
+			statusCode := http.StatusServiceUnavailable
+			if attempts >= 2 {
+				statusCode = http.StatusOK
+			}
+
+			return &http.Response{
+				StatusCode: statusCode,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}),
+	}
+
+	err := waitForSandboxHealthyWithClient(
+		context.Background(),
+		"https://sandbox.example.com/mcp",
+		map[string]string{
+			"X-Sandbox-ID":   "sandbox-1",
+			"X-Access-Token": "token-1",
+			"X-Sandbox-Port": "8081",
+		},
+		4*time.Second,
+		httpClient,
+	)
+	if err != nil {
+		t.Fatalf("waitForSandboxHealthyWithClient returned error: %v", err)
+	}
+
+	if attempts < 2 {
+		t.Fatalf("expected at least 2 attempts, got %d", attempts)
+	}
+	for _, path := range seenPaths {
+		if path != "/health" {
+			t.Fatalf("expected all health checks to hit /health, got %q (seen=%v)", path, seenPaths)
+		}
+	}
+	for _, port := range seenPorts {
+		if port != "8081" {
+			t.Fatalf("expected all health checks to use service port 8081, got %q (seen=%v)", port, seenPorts)
 		}
 	}
 	for _, sandboxID := range seenSandboxIDs {

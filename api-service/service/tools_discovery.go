@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	apimodels "api-service/models"
@@ -86,7 +87,19 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	}
 
 	// Wait for the container to become healthy before calling MCP
-	if healthURL != "" {
+	if env.Backend == "sandbox" {
+		headers := map[string]string{}
+		if s.sandboxRegistry != nil {
+			headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+		}
+		log.Infof("tools discovery [%s]: waiting for sandbox service health via %s", envKey, mcpURL)
+		if err := waitForSandboxHealthy(ctx, mcpURL, headers, 90*time.Second); err != nil {
+			log.Warnf("tools discovery [%s]: sandbox service health check timed out: %v", envKey, err)
+			s.setStatus(env, "Failed")
+			return
+		}
+		log.Infof("tools discovery [%s]: sandbox service is healthy", envKey)
+	} else if healthURL != "" {
 		log.Infof("tools discovery [%s]: waiting for health check at %s", envKey, healthURL)
 		if err := waitForHealthy(ctx, healthURL, 90*time.Second); err != nil {
 			log.Warnf("tools discovery [%s]: health check timed out: %v", envKey, err)
@@ -143,6 +156,68 @@ func (s *ToolsDiscoveryService) setStatus(env *backend.Env, status string) {
 		log.Warnf("tools discovery [%s-%s]: failed to update status to %s: %v",
 			env.Name, env.Version, status, err)
 	}
+}
+
+func waitForSandboxHealthy(ctx context.Context, mcpURL string, tunnelHeaders map[string]string, timeout time.Duration) error {
+	return waitForSandboxHealthyWithClient(ctx, mcpURL, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
+}
+
+func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
+	healthURL, err := sandboxHealthURLFromMCPURL(mcpURL)
+	if err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(timeout)
+	for attempt := 0; ; attempt++ {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("sandbox health check timed out after %s", timeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+		if reqErr != nil {
+			return fmt.Errorf("create sandbox health request: %w", reqErr)
+		}
+		for k, v := range tunnelHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, doErr := httpClient.Do(req)
+		if doErr == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				log.Debugf("[sandbox-health] attempt=%d url=%s -> 200 OK", attempt+1, healthURL)
+				return nil
+			}
+			log.Debugf("[sandbox-health] attempt=%d url=%s -> status=%d, retrying...", attempt+1, healthURL, resp.StatusCode)
+		} else {
+			log.Debugf("[sandbox-health] attempt=%d url=%s -> err=%v, retrying...", attempt+1, healthURL, doErr)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func sandboxHealthURLFromMCPURL(mcpURL string) (string, error) {
+	parsed, err := url.Parse(mcpURL)
+	if err != nil {
+		return "", fmt.Errorf("parse sandbox mcp url: %w", err)
+	}
+	parsed.Path = "/health"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
 }
 
 func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, instance *apimodels.EnvInstance, mcpURL string) ([]mcp.Tool, error) {
