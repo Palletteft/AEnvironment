@@ -42,12 +42,13 @@ func NewEnvInstanceController(
 	serviceRegistry *service.EnvInstanceServiceRegistry,
 	backendClient *service.BackendClient,
 	redisClient *service.RedisClient,
+	sandboxRegistry *service.SandboxRegistry,
 ) *EnvInstanceController {
 	return &EnvInstanceController{
 		serviceRegistry:       serviceRegistry,
 		backendClient:         backendClient,
 		redisClient:           redisClient,
-		toolsDiscoveryService: service.NewToolsDiscoveryService(serviceRegistry, backendClient),
+		toolsDiscoveryService: service.NewToolsDiscoveryService(serviceRegistry, backendClient, sandboxRegistry),
 	}
 }
 
