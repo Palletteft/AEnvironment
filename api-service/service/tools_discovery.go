@@ -93,7 +93,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 			headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
 		}
 		log.Infof("tools discovery [%s]: waiting for sandbox service health via %s", envKey, mcpURL)
-		if err := waitForSandboxHealthy(ctx, mcpURL, headers, 90*time.Second); err != nil {
+		if err := waitForSandboxHealthy(ctx, mcpURL, instance.McpToken, headers, 90*time.Second); err != nil {
 			log.Warnf("tools discovery [%s]: sandbox service health check timed out: %v", envKey, err)
 			s.setStatus(env, "Failed")
 			return
@@ -158,11 +158,11 @@ func (s *ToolsDiscoveryService) setStatus(env *backend.Env, status string) {
 	}
 }
 
-func waitForSandboxHealthy(ctx context.Context, mcpURL string, tunnelHeaders map[string]string, timeout time.Duration) error {
-	return waitForSandboxHealthyWithClient(ctx, mcpURL, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
+func waitForSandboxHealthy(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration) error {
+	return waitForSandboxHealthyWithClient(ctx, mcpURL, mcpToken, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
 }
 
-func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
+func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
 	healthURL, err := sandboxHealthURLFromMCPURL(mcpURL)
 	if err != nil {
 		return err
@@ -183,6 +183,9 @@ func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL string, tunnelH
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 		if reqErr != nil {
 			return fmt.Errorf("create sandbox health request: %w", reqErr)
+		}
+		if mcpToken != "" {
+			req.Header.Set("Authorization", "Bearer "+mcpToken)
 		}
 		for k, v := range tunnelHeaders {
 			req.Header.Set(k, v)

@@ -132,6 +132,7 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 	var seenPorts []string
 	var seenSandboxIDs []string
 	var seenPaths []string
+	var seenAuth []string
 	attempts := 0
 
 	httpClient := &http.Client{
@@ -140,6 +141,7 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 			seenPorts = append(seenPorts, r.Header.Get("X-Sandbox-Port"))
 			seenSandboxIDs = append(seenSandboxIDs, r.Header.Get("X-Sandbox-ID"))
 			seenPaths = append(seenPaths, r.URL.Path)
+			seenAuth = append(seenAuth, r.Header.Get("Authorization"))
 
 			statusCode := http.StatusServiceUnavailable
 			if attempts >= 2 {
@@ -157,6 +159,7 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 	err := waitForSandboxHealthyWithClient(
 		context.Background(),
 		"https://sandbox.example.com/mcp",
+		"mcp-token",
 		map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
 			"X-Access-Token": "token-1",
@@ -185,6 +188,11 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 	for _, sandboxID := range seenSandboxIDs {
 		if sandboxID != "sandbox-1" {
 			t.Fatalf("expected sandbox id header sandbox-1, got %q (seen=%v)", sandboxID, seenSandboxIDs)
+		}
+	}
+	for _, auth := range seenAuth {
+		if auth != "Bearer mcp-token" {
+			t.Fatalf("expected bearer token on all health checks, got %q (seen=%v)", auth, seenAuth)
 		}
 	}
 }
