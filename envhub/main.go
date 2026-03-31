@@ -41,11 +41,6 @@ var (
 	metricsPort int
 
 	storageBackend string
-	redisAddr      string
-	redisUsername  string
-	redisPassword  string
-	redisDB        int
-	redisKeyPrefix string
 
 	templateId     string
 	callbackURL    string
@@ -55,12 +50,7 @@ var (
 func init() {
 	pflag.IntVar(&serverPort, "port", 8080, "Server port")
 	pflag.IntVar(&metricsPort, "metrics-port", 9091, "Metrics port")
-	pflag.StringVar(&storageBackend, "storage-backend", "mysql", "Env storage backend: mysql, redis")
-	pflag.StringVar(&redisAddr, "redis-addr", "yq1sc.elasticredis.cloud.shopee.io:11613", "Redis address")
-	pflag.StringVar(&redisUsername, "redis-username", "", "Redis username")
-	pflag.StringVar(&redisPassword, "redis-password", "", "Redis password")
-	pflag.IntVar(&redisDB, "redis-db", 0, "Redis DB index")
-	pflag.StringVar(&redisKeyPrefix, "redis-key-prefix", "env", "Redis key prefix for env data")
+	pflag.StringVar(&storageBackend, "storage-backend", "mysql", "Env storage backend")
 	pflag.StringVar(&templateId, "template-id", "", "Template ID for pipeline or workflow (optional)")
 	pflag.StringVar(&callbackURL, "callback-url", "", "Callback URL to notify after operation completion (optional)")
 	pflag.StringVar(&apiServiceAddr, "api-service-addr", "https://compass.llm.test.shopee.io/aenv-api-service", "api-service address for tools discovery (optional, e.g. http://localhost:8080)")
@@ -192,15 +182,7 @@ func newEnvStorage(backend string) (service.EnvStorage, error) {
 	switch strings.ToLower(backend) {
 	case "", "mysql":
 		return service.NewMySQLEnvStorage()
-	case "redis":
-		return service.NewRedisEnvStorage(service.RedisEnvStorageOptions{
-			Addr:      redisAddr,
-			Username:  redisUsername,
-			Password:  redisPassword,
-			DB:        redisDB,
-			KeyPrefix: redisKeyPrefix,
-		})
 	default:
-		return nil, fmt.Errorf("unsupported storage backend %s, only mysql and redis are supported", backend)
+		return nil, fmt.Errorf("unsupported storage backend %s, only mysql is supported", backend)
 	}
 }

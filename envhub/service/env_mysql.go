@@ -30,6 +30,9 @@ import (
 	"envhub/models"
 )
 
+// ErrEnvNotFound indicates that the specified Env was not found
+var ErrEnvNotFound = errors.New("env not found")
+
 // MySQLEnvStorage implements EnvStorage interface using MySQL
 type MySQLEnvStorage struct{}
 
