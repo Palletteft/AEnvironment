@@ -251,18 +251,22 @@ func (ctrl *EnvInstanceController) DiscoverTools(c *gin.Context) {
 	name := c.Param("name")
 	version := c.Param("version")
 
+	log.WithFields(log.Fields{"name": name, "version": version}).Info("[DiscoverTools] received request")
+
 	backendEnv, err := ctrl.backendClient.GetEnvByVersion(name, version)
 	if err != nil {
+		log.WithFields(log.Fields{"name": name, "version": version, "error": err}).Error("[DiscoverTools] failed to find environment")
 		backendmodels.JSONErrorWithMessage(c, 500, "failed to find environment: "+err.Error())
 		return
 	}
 	if backendEnv == nil {
+		log.WithFields(log.Fields{"name": name, "version": version}).Warn("[DiscoverTools] environment not found")
 		backendmodels.JSONErrorWithMessage(c, 404, "environment not found")
 		return
 	}
 
+	log.WithFields(log.Fields{"name": name, "version": version}).Info("[DiscoverTools] triggering async tool discovery")
 	go ctrl.toolsDiscoveryService.DiscoverAndUpdateTools(backendEnv)
-
 
 	backendmodels.JSONSuccess(c, true)
 }

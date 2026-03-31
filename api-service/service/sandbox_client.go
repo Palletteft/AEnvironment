@@ -220,10 +220,12 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 	}
 
 	if hasSb {
+		log.Infof("[DeleteEnvInstance] killing sandbox via live SDK object: id=%s", id)
 		if _, err := sb.Kill(); err != nil {
 			return fmt.Errorf("failed to kill sandbox: %w", err)
 		}
 	} else {
+		log.Infof("[DeleteEnvInstance] killing sandbox via API (no live object): id=%s", id)
 		if _, err := sandbox.KillSandbox(id, s.connectionConfig); err != nil {
 			return fmt.Errorf("failed to kill sandbox: %w", err)
 		}

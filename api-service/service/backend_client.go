@@ -218,6 +218,8 @@ func (c *BackendClient) ValidateToken(token string) (*backendmodel.Token, error)
 // PUT /env/{name}/{version} with only tools field
 func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) error {
 	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
+	log.WithFields(log.Fields{"name": name, "version": version, "toolCount": len(tools)}).
+		Debug("[UpdateEnvTools] sending update request to envhub")
 
 	body, err := json.Marshal(map[string]interface{}{"tools": tools})
 	if err != nil {
@@ -232,6 +234,8 @@ func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) e
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		log.WithFields(log.Fields{"name": name, "version": version, "error": err}).
+			Error("[UpdateEnvTools] request failed")
 		return fmt.Errorf("failed to send request: %v", err)
 	}
 	defer func() {
@@ -242,14 +246,21 @@ func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) e
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
+		log.WithFields(log.Fields{"name": name, "version": version, "status": resp.StatusCode}).
+			Error("[UpdateEnvTools] envhub returned non-200")
 		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
 	}
+
+	log.WithFields(log.Fields{"name": name, "version": version, "toolCount": len(tools)}).
+		Info("[UpdateEnvTools] tools updated successfully")
 	return nil
 }
 
 // UpdateEnvStatus updates the status field of an environment in envhub.
 func (c *BackendClient) UpdateEnvStatus(name, version, status string) error {
 	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
+	log.WithFields(log.Fields{"name": name, "version": version, "status": status}).
+		Debug("[UpdateEnvStatus] sending status update to envhub")
 
 	body, err := json.Marshal(map[string]interface{}{"status": status})
 	if err != nil {
@@ -264,14 +275,21 @@ func (c *BackendClient) UpdateEnvStatus(name, version, status string) error {
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		log.WithFields(log.Fields{"name": name, "version": version, "status": status, "error": err}).
+			Error("[UpdateEnvStatus] request failed")
 		return fmt.Errorf("failed to send request: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
+		log.WithFields(log.Fields{"name": name, "version": version, "status": status, "httpStatus": resp.StatusCode}).
+			Error("[UpdateEnvStatus] envhub returned non-200")
 		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
 	}
+
+	log.WithFields(log.Fields{"name": name, "version": version, "status": status}).
+		Info("[UpdateEnvStatus] status updated successfully")
 	return nil
 }
 

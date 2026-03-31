@@ -168,8 +168,12 @@ func waitForHealthy(ctx context.Context, healthURL string, timeout time.Duration
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
+				log.Debugf("[health-check] attempt=%d url=%s -> 200 OK", attempt+1, healthURL)
 				return nil
 			}
+			log.Debugf("[health-check] attempt=%d url=%s -> status=%d, retrying...", attempt+1, healthURL, resp.StatusCode)
+		} else {
+			log.Debugf("[health-check] attempt=%d url=%s -> err=%v, retrying...", attempt+1, healthURL, err)
 		}
 
 		wait := 3 * time.Second
@@ -189,7 +193,7 @@ func listMCPTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, err
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
 			wait := time.Duration(attempt*3) * time.Second
-			log.Debugf("tools discovery: retry attempt %d, waiting %s before next try", attempt+1, wait)
+			log.Debugf("[list-tools] retry attempt %d/%d, waiting %s before next try", attempt+1, maxRetries, wait)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -197,12 +201,14 @@ func listMCPTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, err
 			}
 		}
 
+		log.Debugf("[list-tools] attempt %d/%d: connecting to %s", attempt+1, maxRetries, mcpURL)
 		tools, err := doListTools(ctx, mcpURL, mcpToken)
 		if err != nil {
 			lastErr = err
-			log.Debugf("tools discovery: attempt %d/%d failed: %v", attempt+1, maxRetries, err)
+			log.Debugf("[list-tools] attempt %d/%d failed: %v", attempt+1, maxRetries, err)
 			continue
 		}
+		log.Debugf("[list-tools] attempt %d/%d succeeded: got %d tools", attempt+1, maxRetries, len(tools))
 		return tools, nil
 	}
 	return nil, fmt.Errorf("all %d retries failed: %w", maxRetries, lastErr)
