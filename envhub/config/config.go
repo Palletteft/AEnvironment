@@ -16,8 +16,13 @@ limitations under the License.
 
 package config
 
+type AEnvConfig struct {
+	ServiceAPIKey string `json:"service_api_key"`
+}
+
 type ApplicationConfig struct {
-	DBConfig *DatabaseConfig `json:"database"`
+	DBConfig   *DatabaseConfig `json:"database"`
+	AEnvConfig AEnvConfig      `json:"aenv_config,omitempty"`
 }
 
 type DatabaseConfig struct {
