@@ -10,7 +10,7 @@ import (
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/mark3labs/mcp-go/mcp"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 const (

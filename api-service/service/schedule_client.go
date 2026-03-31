@@ -25,7 +25,7 @@ import (
 	"net/http"
 	"time"
 
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 
 	"api-service/models"
 )

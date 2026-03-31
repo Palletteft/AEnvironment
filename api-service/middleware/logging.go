@@ -19,6 +19,7 @@ package middleware
 import (
 	"bytes"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,6 +30,9 @@ import (
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
+
+// Logger is the global zap logger instance, initialized by InitLogger.
+var Logger *zap.SugaredLogger
 
 var bufPool = buffer.NewPool()
 
@@ -100,7 +104,22 @@ func InitLogger(logPath string) *zap.Logger {
 		zapcore.NewCore(encoder, consoleDebugging, zapcore.DebugLevel),
 		zapcore.NewCore(encoder.Clone(), logWriter, zapcore.DebugLevel),
 	)
-	return zap.New(core, zap.AddCaller())
+	l := zap.New(core, zap.AddCaller())
+	Logger = l.Sugar()
+	zap.ReplaceGlobals(l)
+	// Redirect the standard library log to our zap logger.
+	log.SetFlags(0)
+	log.SetOutput(&zapStdWriter{l.WithOptions(zap.AddCallerSkip(3))})
+	return l
+}
+
+// zapStdWriter redirects standard log output into the zap logger.
+type zapStdWriter struct{ l *zap.Logger }
+
+func (w *zapStdWriter) Write(p []byte) (int, error) {
+	msg := string(bytes.TrimRight(p, "\n"))
+	w.l.Info(msg)
+	return len(p), nil
 }
 
 // ResponseWriter is a custom ResponseWriter for capturing response body

@@ -16,7 +16,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 // ToolsDiscoveryService creates a temporary env instance, calls MCP list_tools,

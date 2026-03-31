@@ -22,7 +22,7 @@ import (
 	backendmodels "envhub/models"
 
 	"github.com/gin-gonic/gin"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 // EnvServiceController handles EnvService operations

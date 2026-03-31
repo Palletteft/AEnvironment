@@ -26,7 +26,7 @@ import (
 	"api-service/util"
 
 	"github.com/gin-gonic/gin"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 // EnvInstanceController handles EnvInstance operations
@@ -252,21 +252,21 @@ func (ctrl *EnvInstanceController) DiscoverTools(c *gin.Context) {
 	name := c.Param("name")
 	version := c.Param("version")
 
-	log.WithFields(log.Fields{"name": name, "version": version}).Info("[DiscoverTools] received request")
+	log.Infof("[DiscoverTools] received request name=%s version=%s", name, version)
 
 	backendEnv, err := ctrl.backendClient.GetEnvByVersion(name, version)
 	if err != nil {
-		log.WithFields(log.Fields{"name": name, "version": version, "error": err}).Error("[DiscoverTools] failed to find environment")
+		log.Errorf("[DiscoverTools] failed to find environment name=%s version=%s: %v", name, version, err)
 		backendmodels.JSONErrorWithMessage(c, 500, "failed to find environment: "+err.Error())
 		return
 	}
 	if backendEnv == nil {
-		log.WithFields(log.Fields{"name": name, "version": version}).Warn("[DiscoverTools] environment not found")
+		log.Warnf("[DiscoverTools] environment not found name=%s version=%s", name, version)
 		backendmodels.JSONErrorWithMessage(c, 404, "environment not found")
 		return
 	}
 
-	log.WithFields(log.Fields{"name": name, "version": version}).Info("[DiscoverTools] triggering async tool discovery")
+	log.Infof("[DiscoverTools] triggering async tool discovery name=%s version=%s", name, version)
 	go ctrl.toolsDiscoveryService.DiscoverAndUpdateTools(backendEnv)
 
 	backendmodels.JSONSuccess(c, true)

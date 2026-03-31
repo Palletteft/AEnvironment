@@ -22,7 +22,7 @@ import (
 	"github.com/didip/tollbooth/v7"
 	"github.com/didip/tollbooth/v7/limiter"
 	"github.com/gin-gonic/gin"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 // RateLimit handles QPS rate limiting for apiserver requests

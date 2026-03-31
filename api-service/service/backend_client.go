@@ -23,7 +23,7 @@ import (
 	"fmt"
 	"time"
 
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 
 	backendmodel "envhub/models"
 	"io"
@@ -135,7 +135,7 @@ func (c *BackendClient) GetEnvByVersion(name, version string) (*backendmodel.Env
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("failed to close response body: %v", closeErr)
+			log.Warnf("failed to close response body: %v", closeErr)
 		}
 	}()
 
@@ -185,7 +185,7 @@ func (c *BackendClient) ValidateToken(token string) (*backendmodel.Token, error)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("failed to close response body: %v", closeErr)
+			log.Warnf("failed to close response body: %v", closeErr)
 		}
 	}()
 
@@ -218,8 +218,7 @@ func (c *BackendClient) ValidateToken(token string) (*backendmodel.Token, error)
 // PUT /env/{name}/{version} with only tools field
 func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) error {
 	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
-	log.WithFields(log.Fields{"name": name, "version": version, "toolCount": len(tools)}).
-		Debug("[UpdateEnvTools] sending update request to envhub")
+	log.Debugf("[UpdateEnvTools] sending update request to envhub name=%s version=%s toolCount=%d", name, version, len(tools))
 
 	body, err := json.Marshal(map[string]interface{}{"tools": tools})
 	if err != nil {
@@ -234,33 +233,29 @@ func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) e
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		log.WithFields(log.Fields{"name": name, "version": version, "error": err}).
-			Error("[UpdateEnvTools] request failed")
+		log.Errorf("[UpdateEnvTools] request failed name=%s version=%s: %v", name, version, err)
 		return fmt.Errorf("failed to send request: %v", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("failed to close response body: %v", closeErr)
+			log.Warnf("failed to close response body: %v", closeErr)
 		}
 	}()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		log.WithFields(log.Fields{"name": name, "version": version, "status": resp.StatusCode}).
-			Error("[UpdateEnvTools] envhub returned non-200")
+		log.Errorf("[UpdateEnvTools] envhub returned non-200 name=%s version=%s status=%d", name, version, resp.StatusCode)
 		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
 	}
 
-	log.WithFields(log.Fields{"name": name, "version": version, "toolCount": len(tools)}).
-		Info("[UpdateEnvTools] tools updated successfully")
+	log.Infof("[UpdateEnvTools] tools updated successfully name=%s version=%s toolCount=%d", name, version, len(tools))
 	return nil
 }
 
 // UpdateEnvStatus updates the status field of an environment in envhub.
 func (c *BackendClient) UpdateEnvStatus(name, version, status string) error {
 	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
-	log.WithFields(log.Fields{"name": name, "version": version, "status": status}).
-		Debug("[UpdateEnvStatus] sending status update to envhub")
+	log.Debugf("[UpdateEnvStatus] sending status update to envhub name=%s version=%s status=%s", name, version, status)
 
 	body, err := json.Marshal(map[string]interface{}{"status": status})
 	if err != nil {
@@ -275,21 +270,18 @@ func (c *BackendClient) UpdateEnvStatus(name, version, status string) error {
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		log.WithFields(log.Fields{"name": name, "version": version, "status": status, "error": err}).
-			Error("[UpdateEnvStatus] request failed")
+		log.Errorf("[UpdateEnvStatus] request failed name=%s version=%s status=%s: %v", name, version, status, err)
 		return fmt.Errorf("failed to send request: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		log.WithFields(log.Fields{"name": name, "version": version, "status": status, "httpStatus": resp.StatusCode}).
-			Error("[UpdateEnvStatus] envhub returned non-200")
+		log.Errorf("[UpdateEnvStatus] envhub returned non-200 name=%s version=%s status=%s httpStatus=%d", name, version, status, resp.StatusCode)
 		return fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
 	}
 
-	log.WithFields(log.Fields{"name": name, "version": version, "status": status}).
-		Info("[UpdateEnvStatus] status updated successfully")
+	log.Infof("[UpdateEnvStatus] status updated successfully name=%s version=%s status=%s", name, version, status)
 	return nil
 }
 
@@ -307,7 +299,7 @@ func (c *BackendClient) SearchDatasource(scenario, key string) (string, error) {
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("failed to close response body: %v", closeErr)
+			log.Warnf("failed to close response body: %v", closeErr)
 		}
 	}()
 

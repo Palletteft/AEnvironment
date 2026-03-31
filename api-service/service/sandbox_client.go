@@ -14,7 +14,7 @@ import (
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/google/uuid"
-	log "github.com/sirupsen/logrus"
+	log "api-service/logger"
 )
 
 const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
