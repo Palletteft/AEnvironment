@@ -9,6 +9,7 @@ import (
 	backend "envhub/models"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	log "github.com/sirupsen/logrus"
 )
@@ -90,7 +91,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	}
 
 	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
-	customTools, err := listMCPTools(ctx, mcpURL)
+	customTools, err := listMCPTools(ctx, mcpURL, instance.McpToken)
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
 		customTools = nil
@@ -182,7 +183,7 @@ func waitForHealthy(ctx context.Context, healthURL string, timeout time.Duration
 
 // listMCPTools connects to the MCP server, initializes the session, and returns all tools.
 // Retries up to 3 times (health check should have already ensured readiness).
-func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
+func listMCPTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, error) {
 	const maxRetries = 3
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
@@ -196,7 +197,7 @@ func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
 			}
 		}
 
-		tools, err := doListTools(ctx, mcpURL)
+		tools, err := doListTools(ctx, mcpURL, mcpToken)
 		if err != nil {
 			lastErr = err
 			log.Debugf("tools discovery: attempt %d/%d failed: %v", attempt+1, maxRetries, err)
@@ -207,8 +208,15 @@ func listMCPTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
 	return nil, fmt.Errorf("all %d retries failed: %w", maxRetries, lastErr)
 }
 
-func doListTools(ctx context.Context, mcpURL string) ([]mcp.Tool, error) {
-	mcpClient, err := client.NewStreamableHttpClient(mcpURL)
+func doListTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, error) {
+	opts := []transport.StreamableHTTPCOption{}
+	if mcpToken != "" {
+		opts = append(opts, transport.WithHTTPHeaders(map[string]string{
+			"Authorization": "Bearer " + mcpToken,
+		}))
+	}
+
+	mcpClient, err := client.NewStreamableHttpClient(mcpURL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create client: %w", err)
 	}
