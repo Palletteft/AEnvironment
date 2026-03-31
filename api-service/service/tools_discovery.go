@@ -88,17 +88,32 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 
 	// Wait for the container to become healthy before calling MCP
 	if env.Backend == "sandbox" {
-		headers := map[string]string{}
-		if s.sandboxRegistry != nil {
-			headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+		template := getSandboxTemplate(env)
+		if template == "mcp-gateway" {
+			headers := map[string]string{}
+			if s.sandboxRegistry != nil {
+				headers = s.sandboxRegistry.GetTunnelHeadersForPath(instance.ID, "/api/servers")
+			}
+			log.Infof("tools discovery [%s]: waiting for sandbox MCP servers via %s", envKey, mcpURL)
+			if err := waitForSandboxMCPServersReady(ctx, mcpURL, instance.McpToken, headers, 90*time.Second); err != nil {
+				log.Warnf("tools discovery [%s]: sandbox MCP servers did not become ready: %v", envKey, err)
+				s.setStatus(env, "Failed")
+				return
+			}
+			log.Infof("tools discovery [%s]: sandbox MCP servers are ready", envKey)
+		} else {
+			headers := map[string]string{}
+			if s.sandboxRegistry != nil {
+				headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+			}
+			log.Infof("tools discovery [%s]: waiting for sandbox service health via %s", envKey, mcpURL)
+			if err := waitForSandboxHealthy(ctx, mcpURL, instance.McpToken, headers, 90*time.Second); err != nil {
+				log.Warnf("tools discovery [%s]: sandbox service health check timed out: %v", envKey, err)
+				s.setStatus(env, "Failed")
+				return
+			}
+			log.Infof("tools discovery [%s]: sandbox service is healthy", envKey)
 		}
-		log.Infof("tools discovery [%s]: waiting for sandbox service health via %s", envKey, mcpURL)
-		if err := waitForSandboxHealthy(ctx, mcpURL, instance.McpToken, headers, 90*time.Second); err != nil {
-			log.Warnf("tools discovery [%s]: sandbox service health check timed out: %v", envKey, err)
-			s.setStatus(env, "Failed")
-			return
-		}
-		log.Infof("tools discovery [%s]: sandbox service is healthy", envKey)
 	} else if healthURL != "" {
 		log.Infof("tools discovery [%s]: waiting for health check at %s", envKey, healthURL)
 		if err := waitForHealthy(ctx, healthURL, 90*time.Second); err != nil {
@@ -162,6 +177,10 @@ func waitForSandboxHealthy(ctx context.Context, mcpURL, mcpToken string, tunnelH
 	return waitForSandboxHealthyWithClient(ctx, mcpURL, mcpToken, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
 }
 
+func waitForSandboxMCPServersReady(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration) error {
+	return waitForSandboxMCPServersReadyWithClient(ctx, mcpURL, mcpToken, tunnelHeaders, timeout, &http.Client{Timeout: 3 * time.Second})
+}
+
 func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
 	healthURL, err := sandboxHealthURLFromMCPURL(mcpURL)
 	if err != nil {
@@ -211,6 +230,71 @@ func waitForSandboxHealthyWithClient(ctx context.Context, mcpURL, mcpToken strin
 	}
 }
 
+func waitForSandboxMCPServersReadyWithClient(ctx context.Context, mcpURL, mcpToken string, tunnelHeaders map[string]string, timeout time.Duration, httpClient *http.Client) error {
+	serversURL, err := sandboxServersURLFromMCPURL(mcpURL)
+	if err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(timeout)
+	for attempt := 0; ; attempt++ {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("sandbox MCP servers check timed out after %s", timeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, serversURL, nil)
+		if reqErr != nil {
+			return fmt.Errorf("create sandbox servers request: %w", reqErr)
+		}
+		if mcpToken != "" {
+			req.Header.Set("Authorization", "Bearer "+mcpToken)
+		}
+		for k, v := range tunnelHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, doErr := httpClient.Do(req)
+		if doErr == nil {
+			body, readErr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if readErr != nil {
+				log.Debugf("[sandbox-servers] attempt=%d url=%s -> read err=%v, retrying...", attempt+1, serversURL, readErr)
+			} else if resp.StatusCode == http.StatusOK {
+				servers, parseErr := parseSandboxServersResponse(body)
+				if parseErr != nil {
+					log.Debugf("[sandbox-servers] attempt=%d url=%s -> parse err=%v, retrying...", attempt+1, serversURL, parseErr)
+				} else {
+					ready, failed, done := sandboxServersReady(servers)
+					if done && ready > 0 {
+						log.Debugf("[sandbox-servers] attempt=%d url=%s -> ready=%d failed=%d", attempt+1, serversURL, ready, failed)
+						return nil
+					}
+					if done && failed > 0 && ready == 0 {
+						return fmt.Errorf("all sandbox MCP servers failed to initialize")
+					}
+					log.Debugf("[sandbox-servers] attempt=%d url=%s -> ready=%d failed=%d total=%d, retrying...", attempt+1, serversURL, ready, failed, len(servers))
+				}
+			} else {
+				log.Debugf("[sandbox-servers] attempt=%d url=%s -> status=%d, retrying...", attempt+1, serversURL, resp.StatusCode)
+			}
+		} else {
+			log.Debugf("[sandbox-servers] attempt=%d url=%s -> err=%v, retrying...", attempt+1, serversURL, doErr)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
 func sandboxHealthURLFromMCPURL(mcpURL string) (string, error) {
 	parsed, err := url.Parse(mcpURL)
 	if err != nil {
@@ -221,6 +305,53 @@ func sandboxHealthURLFromMCPURL(mcpURL string) (string, error) {
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return parsed.String(), nil
+}
+
+func sandboxServersURLFromMCPURL(mcpURL string) (string, error) {
+	parsed, err := url.Parse(mcpURL)
+	if err != nil {
+		return "", fmt.Errorf("parse sandbox mcp url: %w", err)
+	}
+	parsed.Path = "/api/servers"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
+func parseSandboxServersResponse(body []byte) ([]map[string]interface{}, error) {
+	var list []map[string]interface{}
+	if err := json.Unmarshal(body, &list); err == nil {
+		return list, nil
+	}
+
+	var wrapped struct {
+		Servers []map[string]interface{} `json:"servers"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err != nil {
+		return nil, fmt.Errorf("parse sandbox servers response: %w", err)
+	}
+	return wrapped.Servers, nil
+}
+
+func sandboxServersReady(servers []map[string]interface{}) (ready, failed int, done bool) {
+	if len(servers) == 0 {
+		return 0, 0, false
+	}
+
+	done = true
+	for _, server := range servers {
+		status, _ := server["init_status"].(string)
+		switch status {
+		case "Ready":
+			ready++
+		case "Failed":
+			failed++
+		default:
+			done = false
+		}
+	}
+	return ready, failed, done
 }
 
 func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, instance *apimodels.EnvInstance, mcpURL string) ([]mcp.Tool, error) {

@@ -305,7 +305,7 @@ func normalizeSandboxServicePort(port int) int {
 }
 
 func isSandboxMCPPath(path string) bool {
-	return path == "/mcp" || path == "/sse" || strings.HasPrefix(path, "/mcp/")
+	return path == "/mcp" || path == "/sse" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/api/")
 }
 
 func (e *sandboxEntry) headersForPath(path string) map[string]string {

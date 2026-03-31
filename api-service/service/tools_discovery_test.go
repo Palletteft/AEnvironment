@@ -128,6 +128,16 @@ func TestSandboxHealthURLFromMCPURL(t *testing.T) {
 	}
 }
 
+func TestSandboxServersURLFromMCPURL(t *testing.T) {
+	got, err := sandboxServersURLFromMCPURL("https://sandbox.example.com/mcp")
+	if err != nil {
+		t.Fatalf("sandboxServersURLFromMCPURL returned error: %v", err)
+	}
+	if got != "https://sandbox.example.com/api/servers" {
+		t.Fatalf("expected https://sandbox.example.com/api/servers, got %q", got)
+	}
+}
+
 func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 	var seenPorts []string
 	var seenSandboxIDs []string
@@ -194,6 +204,106 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 		if auth != "Bearer mcp-token" {
 			t.Fatalf("expected bearer token on all health checks, got %q (seen=%v)", auth, seenAuth)
 		}
+	}
+}
+
+func TestWaitForSandboxMCPServersReadyUsesGatewayHeaders(t *testing.T) {
+	var seenPorts []string
+	var seenSandboxIDs []string
+	var seenPaths []string
+	var seenAuth []string
+	attempts := 0
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			seenPorts = append(seenPorts, r.Header.Get("X-Sandbox-Port"))
+			seenSandboxIDs = append(seenSandboxIDs, r.Header.Get("X-Sandbox-ID"))
+			seenPaths = append(seenPaths, r.URL.Path)
+			seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+
+			body := `[{"name":"notion","init_status":"Initializing"}]`
+			if attempts >= 2 {
+				body = `[{"name":"notion","init_status":"Ready"}]`
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	err := waitForSandboxMCPServersReadyWithClient(
+		context.Background(),
+		"https://sandbox.example.com/mcp",
+		"mcp-token",
+		map[string]string{
+			"X-Sandbox-ID":   "sandbox-1",
+			"X-Access-Token": "token-1",
+			"X-Sandbox-Port": "50005",
+		},
+		4*time.Second,
+		httpClient,
+	)
+	if err != nil {
+		t.Fatalf("waitForSandboxMCPServersReadyWithClient returned error: %v", err)
+	}
+
+	if attempts < 2 {
+		t.Fatalf("expected at least 2 attempts, got %d", attempts)
+	}
+	for _, path := range seenPaths {
+		if path != "/api/servers" {
+			t.Fatalf("expected all MCP server checks to hit /api/servers, got %q (seen=%v)", path, seenPaths)
+		}
+	}
+	for _, port := range seenPorts {
+		if port != "50005" {
+			t.Fatalf("expected all MCP server checks to use gateway port 50005, got %q (seen=%v)", port, seenPorts)
+		}
+	}
+	for _, sandboxID := range seenSandboxIDs {
+		if sandboxID != "sandbox-1" {
+			t.Fatalf("expected sandbox id header sandbox-1, got %q (seen=%v)", sandboxID, seenSandboxIDs)
+		}
+	}
+	for _, auth := range seenAuth {
+		if auth != "Bearer mcp-token" {
+			t.Fatalf("expected bearer token on all server checks, got %q (seen=%v)", auth, seenAuth)
+		}
+	}
+}
+
+func TestWaitForSandboxMCPServersReadyFailsWhenAllServersFail(t *testing.T) {
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"servers":[{"name":"notion","init_status":"Failed"}]}`)),
+			}, nil
+		}),
+	}
+
+	err := waitForSandboxMCPServersReadyWithClient(
+		context.Background(),
+		"https://sandbox.example.com/mcp",
+		"mcp-token",
+		map[string]string{
+			"X-Sandbox-ID":   "sandbox-1",
+			"X-Access-Token": "token-1",
+			"X-Sandbox-Port": "50005",
+		},
+		4*time.Second,
+		httpClient,
+	)
+	if err == nil {
+		t.Fatal("expected waitForSandboxMCPServersReadyWithClient to fail when all servers fail")
+	}
+	if !strings.Contains(err.Error(), "all sandbox MCP servers failed") {
+		t.Fatalf("expected all-servers-failed error, got %v", err)
 	}
 }
 
