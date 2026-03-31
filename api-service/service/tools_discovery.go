@@ -125,7 +125,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	}
 
 	log.Infof("tools discovery [%s]: calling MCP list_tools at %s", envKey, mcpURL)
-	customTools, err := s.listTools(ctx, env.Backend, instance, mcpURL)
+	customTools, err := s.listTools(ctx, env.Backend, instance, mcpURL, getSandboxTemplate(env))
 	if err != nil {
 		log.Warnf("tools discovery [%s]: failed to list tools: %v", envKey, err)
 		customTools = nil
@@ -354,9 +354,9 @@ func sandboxServersReady(servers []map[string]interface{}) (ready, failed int, d
 	return ready, failed, done
 }
 
-func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, instance *apimodels.EnvInstance, mcpURL string) ([]mcp.Tool, error) {
+func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, instance *apimodels.EnvInstance, mcpURL string, sandboxTemplate string) ([]mcp.Tool, error) {
 	if backend == "sandbox" {
-		return s.listSandboxMCPTools(ctx, instance)
+		return s.listSandboxMCPTools(ctx, instance, sandboxTemplate)
 	}
 	mcpToken := ""
 	if instance != nil {
@@ -465,7 +465,7 @@ func doListTools(ctx context.Context, mcpURL, mcpToken string) ([]mcp.Tool, erro
 	return result.Tools, nil
 }
 
-func (s *ToolsDiscoveryService) listSandboxMCPTools(ctx context.Context, instance *apimodels.EnvInstance) ([]mcp.Tool, error) {
+func (s *ToolsDiscoveryService) listSandboxMCPTools(ctx context.Context, instance *apimodels.EnvInstance, sandboxTemplate string) ([]mcp.Tool, error) {
 	if instance == nil {
 		return nil, fmt.Errorf("sandbox instance is nil")
 	}
@@ -475,7 +475,11 @@ func (s *ToolsDiscoveryService) listSandboxMCPTools(ctx context.Context, instanc
 
 	headers := map[string]string{}
 	if s.sandboxRegistry != nil {
-		headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+		if sandboxTemplate == "mcp-gateway" {
+			headers = s.sandboxRegistry.GetTunnelHeadersForPath(instance.ID, "/mcp")
+		} else {
+			headers = s.sandboxRegistry.GetTunnelHeadersForCustomMCP(instance.ID)
+		}
 	}
 
 	const maxRetries = 3

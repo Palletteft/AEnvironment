@@ -143,6 +143,7 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 type sandboxEntry struct {
 	dispatcher    *SandboxToolDispatcher
 	builtinTools  []mcp.Tool
+	template      string
 	mcpURL        string
 	mcpToken      string
 	servicePort   int
@@ -166,13 +167,14 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 	}
 }
 
-func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, mcpURL string, servicePort int, tunnelHeaders map[string]string, mcpToken string) {
+func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabilities []string, template, mcpURL string, servicePort int, tunnelHeaders map[string]string, mcpToken string) {
 	baseHeaders := cloneHeaders(tunnelHeaders)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.instances[sandboxID] = &sandboxEntry{
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
+		template:      template,
 		mcpURL:        mcpURL,
 		mcpToken:      mcpToken,
 		servicePort:   normalizeSandboxServicePort(servicePort),
@@ -216,6 +218,7 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	entry := &sandboxEntry{
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
+		template:      info.Template,
 		mcpURL:        info.McpURL,
 		mcpToken:      mcpToken,
 		servicePort:   normalizeSandboxServicePort(info.ServicePort),
@@ -282,6 +285,13 @@ func (r *SandboxRegistry) GetTunnelHeadersForCustomMCP(sandboxID string) map[str
 func (r *SandboxRegistry) GetMcpToken(sandboxID string) string {
 	if entry := r.getEntry(sandboxID); entry != nil {
 		return entry.mcpToken
+	}
+	return ""
+}
+
+func (r *SandboxRegistry) GetTemplate(sandboxID string) string {
+	if entry := r.getEntry(sandboxID); entry != nil {
+		return entry.template
 	}
 	return ""
 }

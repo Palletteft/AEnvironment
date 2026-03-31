@@ -225,7 +225,11 @@ func (g *MCPGateway) proxyToolsList(c *gin.Context, proxyURL string, _ []byte, i
 		mcpToken:   g.sandboxRegistry.GetMcpToken(instanceID),
 		client:     &http.Client{Timeout: 15 * time.Second},
 	}
-	for k, v := range g.sandboxRegistry.GetTunnelHeadersForCustomMCP(instanceID) {
+	headers := g.sandboxRegistry.GetTunnelHeadersForCustomMCP(instanceID)
+	if g.sandboxRegistry.GetTemplate(instanceID) == "mcp-gateway" {
+		headers = g.sandboxRegistry.GetTunnelHeadersForPath(instanceID, "/mcp")
+	}
+	for k, v := range headers {
 		session.tunnelHeaders = append(session.tunnelHeaders, [2]string{k, v})
 	}
 
@@ -419,7 +423,11 @@ func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []by
 		mcpToken:   g.sandboxRegistry.GetMcpToken(instanceID),
 		client:     &http.Client{Timeout: 60 * time.Second},
 	}
-	for k, v := range g.sandboxRegistry.GetTunnelHeadersForCustomMCP(instanceID) {
+	headers := g.sandboxRegistry.GetTunnelHeadersForCustomMCP(instanceID)
+	if g.sandboxRegistry.GetTemplate(instanceID) == "mcp-gateway" {
+		headers = g.sandboxRegistry.GetTunnelHeadersForPath(instanceID, "/mcp")
+	}
+	for k, v := range headers {
 		session.tunnelHeaders = append(session.tunnelHeaders, [2]string{k, v})
 	}
 
