@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import fnmatch
 import os
 import shutil
 import tarfile
@@ -30,12 +31,48 @@ from cli.client.aenv_hub_client import AEnvHubClient
 from cli.utils.cli_config import get_config_manager
 
 
+# Patterns always excluded from uploads regardless of .dockerignore
+_BUILTIN_EXCLUDE = [
+    "__pycache__", "*.py[cod]", "*$py.class", "*.so",
+    ".Python", ".venv", "venv/", ".pytest_cache", ".coverage",
+    "*.egg-info", ".DS_Store", "Thumbs.db",
+]
+
+
+def _load_ignore_patterns(work_dir: Path) -> list[str]:
+    """Load ignore patterns from .dockerignore, falling back to builtins."""
+    dockerignore = work_dir / ".dockerignore"
+    patterns = list(_BUILTIN_EXCLUDE)
+    if dockerignore.is_file():
+        for line in dockerignore.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                patterns.append(line)
+    return patterns
+
+
+def _is_excluded(rel_path: Path, patterns: list[str]) -> bool:
+    """Check if a relative path matches any of the ignore patterns."""
+    rel_str = rel_path.as_posix()
+    parts = rel_path.parts
+    for pattern in patterns:
+        clean = pattern.rstrip("/")
+        # Match any path component against the pattern
+        if any(fnmatch.fnmatch(part, clean) for part in parts):
+            return True
+        # Also match the full relative path
+        if fnmatch.fnmatch(rel_str, pattern) or fnmatch.fnmatch(rel_str, f"**/{pattern}"):
+            return True
+    return False
+
+
 @dataclass
 class StorageContext:
     """Context for storage operations."""
 
     src_url: str
     infos: dict[str, str]
+    dest_url: Optional[str] = None
 
 
 @dataclass
@@ -212,13 +249,15 @@ class LocalStorage(Storage):
         return True
 
     def _create_zip_archive(self, source_dir: Path, archive_path: Path) -> None:
-        """Create ZIP archive from directory."""
+        """Create ZIP archive from directory, respecting .dockerignore patterns."""
+        ignore_patterns = _load_ignore_patterns(source_dir)
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             for root, dirs, files in os.walk(source_dir):
                 for file in files:
                     file_path = Path(root) / file
                     arc_path = file_path.relative_to(source_dir)
-                    zipf.write(file_path, arc_path)
+                    if not _is_excluded(arc_path, ignore_patterns):
+                        zipf.write(file_path, arc_path)
 
     def _create_tar_archive(
         self, source_dir: Path, archive_path: Path, mode: str
@@ -405,7 +444,42 @@ class LocalStorage(Storage):
 
 class AEnvHubStorage(Storage):
     def download(self, context: StorageContext) -> bool:
-        pass
+        """Download all files for an env from OSS to dest_url directory."""
+        infos = context.infos
+        name = infos.get("name")
+        version = infos.get("version")
+        dest_dir = Path(context.dest_url)
+
+        hub_client = AEnvHubClient.load_client()
+        code_url = infos.get("code_url", "")
+        file_paths = hub_client.list_env_files(name, version, code_url=code_url)
+        if not file_paths:
+            print("⚠️  No files found in remote storage")
+            return False
+
+        print(f"Downloading {len(file_paths)} files...")
+
+        def _download_one(rel_path: str) -> str:
+            signed_url = hub_client.apply_sign_url(name, version, style="read", file=rel_path)
+            local_file = dest_dir / rel_path
+            local_file.parent.mkdir(parents=True, exist_ok=True)
+            response = requests.get(signed_url, stream=True)
+            response.raise_for_status()
+            with open(local_file, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    f.write(chunk)
+            return rel_path
+
+        done = 0
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {executor.submit(_download_one, fp): fp for fp in file_paths}
+            for future in as_completed(futures):
+                rel = future.result()
+                done += 1
+                print(f"[{done}/{len(file_paths)}] {rel}")
+
+        print(f"✅ Downloaded to: {dest_dir}/")
+        return True
 
     def upload(self, context: StorageContext) -> StorageStatus:
         config = get_config_manager().get_storage_config()
@@ -421,9 +495,12 @@ class AEnvHubStorage(Storage):
         hub_client = AEnvHubClient.load_client()
         headers = {"x-oss-object-acl": "public-read-write"}
 
+        ignore_patterns = _load_ignore_patterns(work_dir)
         files = [
             p for p in work_dir.rglob("*")
-            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(work_dir).parts)
+            if p.is_file()
+            and not any(part.startswith(".") for part in p.relative_to(work_dir).parts)
+            and not _is_excluded(p.relative_to(work_dir), ignore_patterns)
         ]
         print(f"Uploading {len(files)} files to remote...")
 

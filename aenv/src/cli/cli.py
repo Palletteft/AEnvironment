@@ -21,6 +21,9 @@ from cli.cmds import (
     init,
     instance,
     list,
+    login,
+    logout,
+    pull,
     push,
     run,
     service,
@@ -50,6 +53,9 @@ def cli(cfg: Config, debug: bool, verbose: bool):
 
 # add subcommand
 cli.add_command(init)
+cli.add_command(login)
+cli.add_command(logout)
+cli.add_command(pull)
 cli.add_command(push)
 cli.add_command(get)
 cli.add_command(run)

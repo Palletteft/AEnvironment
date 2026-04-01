@@ -30,6 +30,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from cli.utils.cli_config import get_config_manager
+from cli.utils.credentials import load_cli_token, load_cookie
 
 
 class EnvStatus(Enum):
@@ -128,6 +129,16 @@ class AEnvHubClient:
 
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
+
+        # Attach saved CLI token (preferred) or legacy SSO cookie when no api_key configured.
+        if not api_key:
+            cli_token = load_cli_token()
+            if cli_token:
+                self.session.headers["X-Cli-Token"] = cli_token
+            else:
+                cookie = load_cookie()
+                if cookie:
+                    self.session.headers["Cookie"] = cookie
 
         # Configure retry strategy
         retry_strategy = Retry(
@@ -309,11 +320,51 @@ class AEnvHubClient:
             params["style"] = style
         if file:
             params["file"] = file
-        suffix = ("?" + "&".join(f"{k}={v}" for k, v in params.items())) if params else ""
-        endpoint = f"/env/{name}/{version}/sign{suffix}"
-        response = self._make_request("POST", endpoint)
+        response = self._make_request("POST", f"/env/{name}/{version}/sign", params=params if params else None)
         return response
     
+    def list_env_files(self, name, version, code_url: str = "", max_depth=20) -> list:
+        """List all files in an environment's OSS storage.
+
+        Args:
+            name: Environment name
+            version: Environment version
+            code_url: codeUrl from environment metadata (used to derive s3_path)
+            max_depth: Maximum directory depth
+
+        Returns a flat list of relative file paths (relative to env root, e.g. "src/main.py").
+        """
+        env_key = f"{name}-{version}"
+        # Derive s3_path from codeUrl; codeUrl is like https://host/bucket/keyprefix/name-version
+        # Pass it directly since /pipeline/tree also accepts https:// URLs.
+        s3_path = code_url if code_url else f"s3://{env_key}"
+        params = {
+            "s3_path": s3_path,
+            "max_depth": max_depth,
+        }
+        response = self._make_request("GET", "/pipeline/tree", params=params)
+        tree = response.get("tree", [])
+        prefix_to_strip = f"{env_key}/"
+        return self._flatten_tree(tree, prefix_to_strip)
+
+    def _flatten_tree(self, nodes, strip_prefix="") -> list:
+        """Recursively flatten a pipeline tree into a list of relative file paths.
+
+        Each node's 'path' field is the full path relative to s3Prefix (e.g. 'name-version/src/main.py').
+        We strip strip_prefix to get paths relative to the env root.
+        """
+        paths = []
+        for node in nodes:
+            if node.get("type") == "file":
+                path = node.get("path", "")
+                if strip_prefix and path.startswith(strip_prefix):
+                    path = path[len(strip_prefix):]
+                if path:
+                    paths.append(path)
+            elif node.get("children"):
+                paths.extend(self._flatten_tree(node["children"], strip_prefix))
+        return paths
+
     def push_to_gitlab(self, name, version, tag=None, branch="main"):
         """
         Request envhub to push code to GitLab.

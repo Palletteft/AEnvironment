@@ -26,6 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"envhub/config"
+	"envhub/service"
 )
 
 func compassBaseURL() string {
@@ -43,6 +44,16 @@ func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if apiKey := config.AppCf.AEnvConfig.ServiceAPIKey; apiKey != "" && c.GetHeader("X-Api-Key") == apiKey {
 			c.Next()
+			return
+		}
+
+		// CLI token issued by /auth/cli-callback after SSO login.
+		if cliToken := c.GetHeader("X-Cli-Token"); cliToken != "" {
+			if _, ok := service.GlobalCliTokenStore.Lookup(cliToken); ok {
+				c.Next()
+				return
+			}
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "cli token expired or invalid, please run `aenv login` again"})
 			return
 		}
 
