@@ -52,11 +52,6 @@ def load_cli_token() -> Optional[str]:
     return creds.get("cli_token") if creds else None
 
 
-def load_username() -> Optional[str]:
-    """Return saved username if present."""
-    creds = load_credentials()
-    return creds.get("username") if creds else None
-
 
 def clear_credentials() -> None:
     """Remove local credentials file."""

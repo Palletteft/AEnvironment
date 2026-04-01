@@ -27,11 +27,12 @@ const cliTokenTTL = 5 * time.Minute
 
 type cliTokenEntry struct {
 	token     string
+	username  string
 	expiresAt time.Time
 }
 
 // CliTokenStore is an in-memory store that maps a short-lived CLI token
-// to a verified Compass SSO cookie. Entries expire after cliTokenTTL.
+// to a verified Compass SSO cookie and username. Entries expire after cliTokenTTL.
 type CliTokenStore struct {
 	mu      sync.RWMutex
 	entries map[string]*cliTokenEntry // key: cli_token value
@@ -43,14 +44,14 @@ var GlobalCliTokenStore = &CliTokenStore{
 	cookies: make(map[string]string),
 }
 
-// Issue creates a new short-lived CLI token associated with the given cookie.
-func (s *CliTokenStore) Issue(cookie string) string {
+// Issue creates a new short-lived CLI token associated with the given cookie and username.
+func (s *CliTokenStore) Issue(cookie, username string) string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	token := hex.EncodeToString(b)
 
 	s.mu.Lock()
-	s.entries[token] = &cliTokenEntry{token: token, expiresAt: time.Now().Add(cliTokenTTL)}
+	s.entries[token] = &cliTokenEntry{token: token, username: username, expiresAt: time.Now().Add(cliTokenTTL)}
 	s.cookies[token] = cookie
 	s.mu.Unlock()
 
@@ -75,4 +76,15 @@ func (s *CliTokenStore) Lookup(token string) (cookie string, ok bool) {
 		return "", false
 	}
 	return s.cookies[token], true
+}
+
+// LookupUsername returns the username associated with a CLI token.
+func (s *CliTokenStore) LookupUsername(token string) (username string, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry, exists := s.entries[token]
+	if !exists || time.Now().After(entry.expiresAt) {
+		return "", false
+	}
+	return entry.username, true
 }

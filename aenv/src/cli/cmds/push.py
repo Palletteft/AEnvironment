@@ -22,7 +22,6 @@ import click
 
 from cli.client.aenv_hub_client import AEnvHubClient, AEnvHubError, EnvStatus
 from cli.extends.storage.storage_manager import StorageContext, load_storage
-from cli.utils.credentials import load_username
 
 
 @click.command()
@@ -57,9 +56,11 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
     version = version if version else meta_data["version"]
     meta_data["version"] = version
 
-    # Auto-fill owner from saved login credentials if not already set
+    hub_client = AEnvHubClient.load_client()
+
+    # Auto-fill owner via whoami if not already set in config
     if not meta_data.get("owner"):
-        username = load_username()
+        username = hub_client.whoami()
         if username:
             meta_data["owner"] = username
 
@@ -67,7 +68,6 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
         f"Releasing aenv:{env_name}:{version} to remote aenv_hub",
         err=False,
     )
-    hub_client = AEnvHubClient.load_client()
     exist = hub_client.check_env(name=env_name, version=version)
     if exist:
         click.echo(

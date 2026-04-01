@@ -314,6 +314,14 @@ class AEnvHubClient:
         )
         return response.get("environments", [])
 
+    def whoami(self) -> str:
+        """Return the username associated with the current CLI token. Empty string if unavailable."""
+        try:
+            data = self._make_request("GET", "/auth/whoami")
+            return data.get("username", "")
+        except Exception:
+            return ""
+
     def apply_sign_url(self, name, version, style=None, file=None):
         params = {}
         if style:

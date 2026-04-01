@@ -39,6 +39,7 @@ func compassBaseURL() string {
 // RegisterAuthRoutes registers CLI auth helper routes (no auth middleware).
 func RegisterAuthRoutes(r *gin.Engine) {
 	r.GET("/auth/cli-callback", CliCallback)
+	r.GET("/auth/whoami", WhoAmI)
 }
 
 // CliCallback is the redirect target after Compass SSO login.
@@ -81,9 +82,9 @@ func CliCallback(c *gin.Context) {
 	}
 
 	// Issue a short-lived CLI token valid for 5 minutes.
-	cliToken := service.GlobalCliTokenStore.Issue(cookie)
+	cliToken := service.GlobalCliTokenStore.Issue(cookie, username)
 
-	// Redirect the browser to the local CLI server carrying the token and username.
+	// Redirect the browser to the local CLI server carrying the token.
 	sep := "?"
 	for _, ch := range redirect {
 		if ch == '?' {
@@ -91,8 +92,24 @@ func CliCallback(c *gin.Context) {
 			break
 		}
 	}
-	target := fmt.Sprintf("%s%scli_token=%s&state=%s&username=%s", redirect, sep, cliToken, state, username)
+	target := fmt.Sprintf("%s%scli_token=%s&state=%s", redirect, sep, cliToken, state)
 	c.Redirect(http.StatusFound, target)
+}
+
+// WhoAmI returns the username associated with the X-Cli-Token header.
+// GET /auth/whoami
+func WhoAmI(c *gin.Context) {
+	cliToken := c.GetHeader("X-Cli-Token")
+	if cliToken == "" {
+		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "missing X-Cli-Token header")
+		return
+	}
+	username, ok := service.GlobalCliTokenStore.LookupUsername(cliToken)
+	if !ok {
+		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "cli token expired or invalid")
+		return
+	}
+	models.JSONSuccess(c, gin.H{"username": username})
 }
 
 // verifyCompassCookie validates the cookie against Compass and returns (username, ok).

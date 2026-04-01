@@ -92,7 +92,6 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         if cli_token:
             _CallbackHandler.result["cli_token"] = cli_token
             _CallbackHandler.result["state"] = state
-            _CallbackHandler.result["username"] = params.get("username", [None])[0]
             self._respond(200, _SUCCESS_HTML)
             if _CallbackHandler.event:
                 _CallbackHandler.event.set()
@@ -169,13 +168,8 @@ def login(no_browser):
         click.echo("❌ State mismatch — possible security issue, please try again.", err=True)
         raise click.Abort()
 
-    creds = {_CLI_TOKEN_KEY: cli_token}
-    username = _CallbackHandler.result.get("username")
-    if username:
-        creds["username"] = username
-    save_credentials(creds)
-    suffix = f" as {username}" if username else ""
-    click.echo(f"✅ Login successful{suffix}! Credentials saved to ~/.aenv/credentials")
+    save_credentials({_CLI_TOKEN_KEY: cli_token})
+    click.echo("✅ Login successful! Credentials saved to ~/.aenv/credentials")
 
 
 def _serve_until_done(server: HTTPServer, done: threading.Event, timeout: int):
