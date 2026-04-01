@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -94,6 +95,12 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to write")),
 				mcp.WithString("content", mcp.Required(), mcp.Description("Content to write to the file")),
+			),
+			mcp.NewTool("sandbox_write_file_bytes",
+				mcp.WithDescription("Write base64-encoded binary content to a file in the sandbox (creates or overwrites)"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to write")),
+				mcp.WithString("content_base64", mcp.Required(), mcp.Description("Base64-encoded binary content to write to the file")),
 			),
 			mcp.NewTool("sandbox_list_dir",
 				mcp.WithDescription("List files and directories at the given path in the sandbox"),
@@ -371,6 +378,8 @@ func (d *SandboxToolDispatcher) CallTool(ctx context.Context, name string, args 
 		return d.readFile(ctx, args)
 	case "sandbox_write_file":
 		return d.writeFile(ctx, args)
+	case "sandbox_write_file_bytes":
+		return d.writeFileBytes(ctx, args)
 	case "sandbox_list_dir":
 		return d.listDir(ctx, args)
 	case "sandbox_mkdir":
@@ -430,6 +439,29 @@ func (d *SandboxToolDispatcher) writeFile(ctx context.Context, args map[string]i
 	}
 
 	info, err := d.sb.Files().Write(ctx, path, []byte(content), "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	data, _ := json.Marshal(info)
+	return textResult(string(data)), nil
+}
+
+func (d *SandboxToolDispatcher) writeFileBytes(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	contentBase64, _ := args["content_base64"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+	if contentBase64 == "" {
+		return errorResult("content_base64 is required"), nil
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(contentBase64)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to decode content_base64: %v", err)), nil
+	}
+
+	info, err := d.sb.Files().Write(ctx, path, decoded, "")
 	if err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}

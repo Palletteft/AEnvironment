@@ -18,6 +18,7 @@ Updated to use FastMCP client for direct MCP communication.
 """
 
 import asyncio
+import base64
 import json
 import os
 import traceback
@@ -730,6 +731,41 @@ class Environment:
                 f"MCP URL: {self.aenv_data_url}"
             )
             raise ToolError(f"Tool '{actual_tool_name}' execution failed: {str(e)}")
+
+    async def write_file_bytes(
+        self,
+        path: str,
+        content: bytes,
+        timeout: Optional[float] = None,
+    ) -> ToolResult:
+        """
+        Write binary content to a file in the sandbox.
+
+        Args:
+            path: Absolute path of the file to write
+            content: Raw bytes to write
+            timeout: Override default timeout
+
+        Returns:
+            Tool execution result from sandbox_write_file_bytes
+
+        Raises:
+            ToolError: If path/content is invalid or tool execution fails
+        """
+        if not path:
+            raise ToolError("path is required")
+        if not isinstance(content, bytes):
+            raise ToolError("content must be bytes")
+
+        content_base64 = base64.b64encode(content).decode("ascii")
+        return await self.call_tool(
+            "sandbox_write_file_bytes",
+            {
+                "path": path,
+                "content_base64": content_base64,
+            },
+            timeout=timeout,
+        )
 
     async def get_env_info(self) -> Dict[str, Any]:
         """Get environment information."""

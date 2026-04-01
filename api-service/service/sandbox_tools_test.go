@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -67,5 +68,35 @@ func TestSandboxEntryHeadersForCustomMCP_UsesServicePort(t *testing.T) {
 	}
 	if got := headers["X-Access-Token"]; got != "token" {
 		t.Fatalf("expected access token to be preserved, got %q", got)
+	}
+}
+
+func TestGenerateBuiltinTools_IncludesBinaryWriteTool(t *testing.T) {
+	tools := GenerateBuiltinTools([]string{CapabilityFilesystem})
+
+	found := false
+	for _, tool := range tools {
+		if tool.Name == "sandbox_write_file_bytes" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected sandbox_write_file_bytes to be generated for filesystem capability")
+	}
+}
+
+func TestSandboxToolDispatcher_WriteFileBytesRejectsInvalidBase64(t *testing.T) {
+	dispatcher := &SandboxToolDispatcher{}
+
+	result, err := dispatcher.writeFileBytes(context.Background(), map[string]interface{}{
+		"path":           "/tmp/blob.bin",
+		"content_base64": "%%%not-base64%%%",
+	})
+	if err != nil {
+		t.Fatalf("expected no transport error, got %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected tool error result for invalid base64, got %#v", result)
 	}
 }
