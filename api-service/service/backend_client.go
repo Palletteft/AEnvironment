@@ -47,6 +47,11 @@ type BackendClient struct {
 	ttl        time.Duration                   // TTL controls cache expiration (for passive invalidation)
 }
 
+type envWithVersions struct {
+	*backendmodel.Env
+	Versions []string `json:"versions"`
+}
+
 // cachedToken represents a cache item with expiration time
 type cachedToken struct {
 	value    *backendmodel.Token
@@ -152,6 +157,52 @@ func (c *BackendClient) GetEnvByVersion(name, version string) (*backendmodel.Env
 		return nil, fmt.Errorf("failed to unmarshal response: %v", err)
 	}
 	return &envResp.Data, nil
+}
+
+// GetEnvLatest fetches the latest version of an environment.
+// GET /env/{name}
+func (c *BackendClient) GetEnvLatest(name string) (*backendmodel.Env, error) {
+	url := fmt.Sprintf("%s/env/%s", c.baseURL, name)
+
+	httpReq, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %v", err)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %v", err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Warnf("failed to close response body: %v", closeErr)
+		}
+	}()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, string(body))
+	}
+	var envResp models.ClientResponse[envWithVersions]
+	if err := json.Unmarshal(body, &envResp); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %v", err)
+	}
+	if envResp.Data.Env == nil {
+		return nil, fmt.Errorf("latest environment payload is empty")
+	}
+	return envResp.Data.Env, nil
+}
+
+// GetEnv fetches an environment by explicit version, or the latest version when version is empty.
+func (c *BackendClient) GetEnv(name, version string) (*backendmodel.Env, error) {
+	if version == "" {
+		return c.GetEnvLatest(name)
+	}
+	return c.GetEnvByVersion(name, version)
 }
 
 // ValidateToken validates if token is valid and caches its information

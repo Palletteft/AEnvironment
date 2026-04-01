@@ -21,8 +21,8 @@ import (
 	"api-service/util"
 	backendmodels "envhub/models"
 
-	"github.com/gin-gonic/gin"
 	log "api-service/logger"
+	"github.com/gin-gonic/gin"
 )
 
 // EnvServiceController handles EnvService operations
@@ -90,13 +90,12 @@ func (ctrl *EnvServiceController) CreateEnvService(c *gin.Context) {
 		req.Replicas = 1
 	}
 
-	// Split name and version using SplitEnvNameVersionStrict function
-	name, version, err := util.SplitEnvNameVersionStrict(req.EnvName)
-	if err != nil {
-		backendmodels.JSONErrorWithMessage(c, 400, "Invalid EnvName format: "+err.Error())
+	name, version := util.SplitEnvNameVersion(req.EnvName)
+	if name == "" {
+		backendmodels.JSONErrorWithMessage(c, 400, "Invalid EnvName format: env name cannot be empty")
 		return
 	}
-	backendEnv, err := ctrl.backendClient.GetEnvByVersion(name, version)
+	backendEnv, err := ctrl.backendClient.GetEnv(name, version)
 	if err != nil {
 		backendmodels.JSONErrorWithMessage(c, 500, "Failed to find environment: "+err.Error())
 		return
