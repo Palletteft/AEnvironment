@@ -193,14 +193,14 @@ async def main():
     print("Successfully obtained tool list:", tools)
 
     # Call remote tool to execute command
-    result = await env.call_tool(f"{env_name}/search", {"query": "e2b"})
+    result = await env.call_tool(f"{env_name}/sandbox_execute_command", {"command": "ls", "cwd": "/home/user"})
     print("Execution result:\n", result)
 
     # Call a function
-    print(await env.call_function("http_test", {"content": "hello world"}))
+    # print(await env.call_function("http_test", {"content": "hello world"}))
 
     # Call a reward function
-    print(await env.call_reward({"task": "test"}))
+    # print(await env.call_reward({"task": "test"}))
 
 if __name__ == "__main__":
     asyncio.run(main())
