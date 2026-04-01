@@ -150,7 +150,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	}
 
 	capabilities := GetCapabilitiesForTemplate(template)
-	s.Registry.Register(sandboxID, sb, capabilities, mcpURL, servicePort, tunnelHeaders, mcpToken)
+	s.Registry.Register(sandboxID, sb, capabilities, template, mcpURL, servicePort, tunnelHeaders, mcpToken)
 
 	instance := models.NewEnvInstanceWithStatus(
 		sandboxID,

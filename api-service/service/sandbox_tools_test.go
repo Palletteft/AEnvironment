@@ -37,6 +37,20 @@ func TestSandboxEntryHeadersForPath_UsesMCPPortForMCPRoutes(t *testing.T) {
 	}
 }
 
+func TestSandboxEntryHeadersForPath_UsesMCPPortForGatewayAPIRoutes(t *testing.T) {
+	entry := &sandboxEntry{
+		servicePort:   8081,
+		tunnelHeaders: map[string]string{"X-Sandbox-ID": "sb-1"},
+	}
+
+	headers := entry.headersForPath("/api/servers")
+
+	want := fmt.Sprintf("%d", sandbox.McpPort)
+	if got := headers["X-Sandbox-Port"]; got != want {
+		t.Fatalf("expected MCP port %q, got %q", want, got)
+	}
+}
+
 func TestSandboxEntryHeadersForCustomMCP_UsesServicePort(t *testing.T) {
 	entry := &sandboxEntry{
 		servicePort:   8081,
