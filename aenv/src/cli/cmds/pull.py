@@ -59,6 +59,15 @@ def pull(name, version, work_dir, force):
         raise click.Abort()
 
     actual_version = env.get("version", version)
+
+    if not env.get("codeUrl"):
+        click.echo(
+            f"❌ aenv:{name}:{actual_version} has no source code (codeUrl is empty). "
+            "Only envs pushed with source code can be pulled.",
+            err=True,
+        )
+        raise click.Abort()
+
     dest_dir = work_dir if work_dir else os.path.join(os.getcwd(), name)
 
     if os.path.exists(dest_dir) and os.listdir(dest_dir) and not force:

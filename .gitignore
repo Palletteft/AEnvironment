@@ -130,3 +130,8 @@ output/
 /envhub/log/
 api-service/log/*
 api-service/logs/*
+controller/main
+envhub/envhub
+envhub/log/info.log
+api-service/aenv_api_service
+envhub/log/info.log

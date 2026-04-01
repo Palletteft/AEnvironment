@@ -452,6 +452,9 @@ class AEnvHubStorage(Storage):
 
         hub_client = AEnvHubClient.load_client()
         code_url = infos.get("code_url", "")
+        if not code_url:
+            print("⚠️  codeUrl is empty — this env has no source code uploaded to remote storage")
+            return False
         file_paths = hub_client.list_env_files(name, version, code_url=code_url)
         if not file_paths:
             print("⚠️  No files found in remote storage")

@@ -22,6 +22,7 @@ import click
 
 from cli.client.aenv_hub_client import AEnvHubClient, AEnvHubError, EnvStatus
 from cli.extends.storage.storage_manager import StorageContext, load_storage
+from cli.utils.credentials import load_username
 
 
 @click.command()
@@ -56,6 +57,12 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
     version = version if version else meta_data["version"]
     meta_data["version"] = version
 
+    # Auto-fill owner from saved login credentials if not already set
+    if not meta_data.get("owner"):
+        username = load_username()
+        if username:
+            meta_data["owner"] = username
+
     click.echo(
         f"Releasing aenv:{env_name}:{version} to remote aenv_hub",
         err=False,
@@ -72,18 +79,24 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
             click.echo("❌ Environment is being prepared, use --force to overwrite")
             raise click.Abort()
 
-    storage = load_storage()
-    infos = {"name": env_name, "version": version, "tag": tag, "use_gitlab": use_gitlab}
-    directory = work_dir if work_dir else os.getcwd()
-    ctx = StorageContext(src_url=directory, infos=infos)
-    # store_response = None
+    # If buildConfig.type is "remote", the code was already uploaded to USS
+    # during `aenv build`, so we can reuse the stored codeUrl directly.
+    build_type = meta_data.get("buildConfig", {}).get("type")
+    existing_code_url = meta_data.get("codeUrl", "")
+    if build_type == "remote" and existing_code_url:
+        click.echo(f"ℹ️  Remote build detected, reusing existing codeUrl: {existing_code_url}")
+    else:
+        storage = load_storage()
+        infos = {"name": env_name, "version": version, "tag": tag, "use_gitlab": use_gitlab}
+        directory = work_dir if work_dir else os.getcwd()
+        ctx = StorageContext(src_url=directory, infos=infos)
 
-    store_response = storage.upload(ctx)
+        store_response = storage.upload(ctx)
 
-    if not store_response.state:
-        click.echo("❌Upload failed......")
-        raise click.Abort()
-    meta_data["codeUrl"] = store_response.dest_url
+        if not store_response.state:
+            click.echo("❌Upload failed......")
+            raise click.Abort()
+        meta_data["codeUrl"] = store_response.dest_url
     
     # Add GitLab metadata if requested
     if use_gitlab and tag:

@@ -74,7 +74,8 @@ func CliCallback(c *gin.Context) {
 		return
 	}
 
-	if !verifyCompassCookie(c, cookie) {
+	username, ok := verifyCompassCookie(c, cookie)
+	if !ok {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "unauthorized"})
 		return
 	}
@@ -82,42 +83,46 @@ func CliCallback(c *gin.Context) {
 	// Issue a short-lived CLI token valid for 5 minutes.
 	cliToken := service.GlobalCliTokenStore.Issue(cookie)
 
-	// Redirect the browser to the local CLI server carrying the token.
+	// Redirect the browser to the local CLI server carrying the token and username.
 	sep := "?"
-	if len(redirect) > 0 {
-		for _, ch := range redirect {
-			if ch == '?' {
-				sep = "&"
-				break
-			}
+	for _, ch := range redirect {
+		if ch == '?' {
+			sep = "&"
+			break
 		}
 	}
-	target := fmt.Sprintf("%s%scli_token=%s&state=%s", redirect, sep, cliToken, state)
+	target := fmt.Sprintf("%s%scli_token=%s&state=%s&username=%s", redirect, sep, cliToken, state, username)
 	c.Redirect(http.StatusFound, target)
 }
 
-func verifyCompassCookie(c *gin.Context, cookie string) bool {
+// verifyCompassCookie validates the cookie against Compass and returns (username, ok).
+func verifyCompassCookie(c *gin.Context, cookie string) (string, bool) {
 	authURL := fmt.Sprintf("%s/api/v1/auth/info", compassBaseURL())
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, authURL, nil)
 	if err != nil {
-		return false
+		return "", false
 	}
 	req.Header.Set("Cookie", cookie)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return false
+		return "", false
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false
+		return "", false
 	}
 	var result struct {
 		Data struct {
-			User interface{} `json:"user"`
+			User *struct {
+				Username string `json:"username"`
+			} `json:"user"`
 		} `json:"data"`
 	}
-	return json.Unmarshal(body, &result) == nil && result.Data.User != nil
+	if err := json.Unmarshal(body, &result); err != nil || result.Data.User == nil {
+		return "", false
+	}
+	return result.Data.User.Username, true
 }
