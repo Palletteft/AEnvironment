@@ -32,6 +32,8 @@ Configuration is controlled by the `schedule_type` flag in your `main` function:
 - `schedule_type: standard` → Uses `EnvInstanceClient`
 - `schedule_type: custom` → Uses your implementation of `EnvInstanceService`
 
+If you are integrating with the built-in sandbox backend and need the builtin file/command tools contract, see [Sandbox Builtin Tools Spec](./sandbox_builtin_tools.md).
+
 ---
 
 ## Option 1: Adapt Existing API via `EnvInstanceClient`

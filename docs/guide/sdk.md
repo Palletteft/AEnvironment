@@ -95,6 +95,10 @@ if __name__ == "__main__":
 
 ## Environment Development
 
+### Sandbox Builtin Tools
+
+If you are using `backend = sandbox`, the platform also exposes sandbox builtin tools such as file operations and command execution. Their input/output contract is documented in [Sandbox Builtin Tools Spec](../development/sandbox_builtin_tools.md).
+
 ### Tool Registration
 
 Use the `@register_tool` decorator to quickly register existing Python methods as environment tools. Registered tools will ultimately be provided as MCP Server services.
