@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	log "api-service/logger"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/mark3labs/mcp-go/mcp"
-	log "api-service/logger"
 )
 
 const (
@@ -148,6 +148,7 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 // sandboxEntry holds a dispatcher, builtin tool definitions, the accessible MCP URL,
 // tunnel routing headers, and the MCP gateway token for an instance.
 type sandboxEntry struct {
+	sandbox       sandbox.Sandbox
 	dispatcher    *SandboxToolDispatcher
 	builtinTools  []mcp.Tool
 	template      string
@@ -164,6 +165,7 @@ type SandboxRegistry struct {
 	instances        map[string]*sandboxEntry
 	store            SandboxStore
 	connectionConfig sandbox.ConnectionConfig
+	readinessProbe   SandboxReadinessProbe
 }
 
 func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig) *SandboxRegistry {
@@ -171,6 +173,7 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 		instances:        make(map[string]*sandboxEntry),
 		store:            store,
 		connectionConfig: connConfig,
+		readinessProbe:   WaitForSandboxReadyWithPollInterval,
 	}
 }
 
@@ -179,6 +182,7 @@ func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabil
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.instances[sandboxID] = &sandboxEntry{
+		sandbox:       sb,
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		template:      template,
@@ -223,6 +227,7 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	}
 
 	entry := &sandboxEntry{
+		sandbox:       sb,
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		template:      info.Template,
@@ -244,6 +249,16 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	return entry
 }
 
+func (r *SandboxRegistry) SetReadinessProbe(probe SandboxReadinessProbe) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if probe == nil {
+		r.readinessProbe = WaitForSandboxReadyWithPollInterval
+		return
+	}
+	r.readinessProbe = probe
+}
+
 func (r *SandboxRegistry) getEntry(sandboxID string) *sandboxEntry {
 	r.mu.RLock()
 	entry, ok := r.instances[sandboxID]
@@ -252,6 +267,22 @@ func (r *SandboxRegistry) getEntry(sandboxID string) *sandboxEntry {
 		return entry
 	}
 	return r.lazyLoad(sandboxID)
+}
+
+func (r *SandboxRegistry) ProbeReady(ctx context.Context, sandboxID string, pollInterval time.Duration) error {
+	entry := r.getEntry(sandboxID)
+	if entry == nil {
+		return fmt.Errorf("sandbox instance not found: %s", sandboxID)
+	}
+
+	r.mu.RLock()
+	probe := r.readinessProbe
+	r.mu.RUnlock()
+	if probe == nil {
+		probe = WaitForSandboxReadyWithPollInterval
+	}
+
+	return probe(ctx, entry.sandbox, pollInterval)
 }
 
 func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {

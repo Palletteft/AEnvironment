@@ -20,6 +20,7 @@ import (
 	"api-service/constants"
 	"api-service/service"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -73,12 +74,13 @@ func (g *MCPGateway) setupRoutes() {
 func (g *MCPGateway) innerRouter(c *gin.Context) {
 	proxyURL, _ := g.getMCPSeverURL(c)
 	path := c.Param("path")
+	instanceID := ""
 
 	// Determine once whether this instance is a sandbox to avoid repeated
 	// registry lookups (each getEntry call may hit Redis for non-sandbox IDs).
 	isSandbox := false
 	if g.sandboxRegistry != nil {
-		instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+		instanceID = c.GetHeader(constants.HeaderEnvInstanceID)
 		if registeredURL := g.sandboxRegistry.GetMcpURL(instanceID); registeredURL != "" {
 			proxyURL = registeredURL
 			c.Request.Header.Set(constants.HeaderMCPServerURL, proxyURL)
@@ -95,15 +97,7 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 
 	if path == PathHealth {
 		if isSandbox {
-			// Templates without an internal MCP server (e.g. "base") have no
-			// /health endpoint. Return healthy directly for sandbox instances.
-			c.JSON(http.StatusOK, gin.H{
-				"success": true,
-				"data": gin.H{
-					"status":  "healthy",
-					"message": "sandbox instance is running",
-				},
-			})
+			g.sandboxHealthCheck(c, instanceID)
 			return
 		}
 		g.healthCheck(c)
@@ -129,6 +123,35 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 			g.handleMCPHTTPWithHeader(c)
 		}
 	}
+}
+
+func (g *MCPGateway) sandboxHealthCheck(c *gin.Context, instanceID string) {
+	if g.sandboxRegistry == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"success": false,
+			"error":   "sandbox registry is unavailable",
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+
+	if err := g.sandboxRegistry.ProbeReady(ctx, instanceID, service.DefaultSandboxReadinessProbeInterval); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"success": false,
+			"error":   "sandbox builtin readiness check failed: " + err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"status":  "healthy",
+			"message": "sandbox builtin tools are ready",
+		},
+	})
 }
 
 // tryHandleSandboxMCPRequest peeks at the JSON-RPC body to handle MCP protocol

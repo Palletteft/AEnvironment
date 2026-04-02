@@ -2,12 +2,16 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"api-service/constants"
 	"api-service/service"
@@ -203,5 +207,108 @@ func TestSandboxProxyToolsListUsesMCPPortForMCPGateway(t *testing.T) {
 		if port != "50005" {
 			t.Fatalf("expected all MCP gateway requests to use port 50005, got %q (seen=%v)", port, seenPorts)
 		}
+	}
+}
+
+func TestSandboxHealthCheckUsesReadinessProbe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	registry := service.NewSandboxRegistry(nil, sandbox.ConnectionConfig{})
+	registry.Register(
+		"sb-1",
+		nil,
+		[]string{service.CapabilityCommands, service.CapabilityFilesystem},
+		"base",
+		"https://sandbox.example.com",
+		8081,
+		nil,
+		"",
+	)
+
+	called := false
+	registry.SetReadinessProbe(func(ctx context.Context, sb sandbox.Sandbox, pollInterval time.Duration) error {
+		called = true
+		if pollInterval != service.DefaultSandboxReadinessProbeInterval {
+			t.Fatalf("expected poll interval %s, got %s", service.DefaultSandboxReadinessProbeInterval, pollInterval)
+		}
+		return nil
+	})
+
+	router := gin.New()
+	NewMCPGateway(router.Group("/"), registry)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.Header.Set(constants.HeaderEnvInstanceID, "sb-1")
+	resp := httptest.NewRecorder()
+
+	router.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", resp.Code)
+	}
+	if !called {
+		t.Fatal("expected sandbox readiness probe to be called")
+	}
+
+	var body map[string]interface{}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("failed to decode health response: %v", err)
+	}
+
+	if body["success"] != true {
+		t.Fatalf("expected success=true, got %v", body["success"])
+	}
+
+	data, ok := body["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected data object, got %T", body["data"])
+	}
+	if data["status"] != "healthy" {
+		t.Fatalf("expected healthy status, got %v", data["status"])
+	}
+}
+
+func TestSandboxHealthCheckReturnsUnhealthyWhenReadinessFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	registry := service.NewSandboxRegistry(nil, sandbox.ConnectionConfig{})
+	registry.Register(
+		"sb-1",
+		nil,
+		[]string{service.CapabilityCommands, service.CapabilityFilesystem},
+		"base",
+		"https://sandbox.example.com",
+		8081,
+		nil,
+		"",
+	)
+
+	registry.SetReadinessProbe(func(ctx context.Context, sb sandbox.Sandbox, pollInterval time.Duration) error {
+		return errors.New("command probe failed: HTTP 500")
+	})
+
+	router := gin.New()
+	NewMCPGateway(router.Group("/"), registry)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.Header.Set(constants.HeaderEnvInstanceID, "sb-1")
+	resp := httptest.NewRecorder()
+
+	router.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status 503, got %d", resp.Code)
+	}
+
+	var body map[string]interface{}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("failed to decode health response: %v", err)
+	}
+
+	if body["success"] != false {
+		t.Fatalf("expected success=false, got %v", body["success"])
+	}
+	if got, _ := body["error"].(string); !strings.Contains(got, "HTTP 500") {
+		t.Fatalf("expected readiness error in response, got %q", got)
 	}
 }
