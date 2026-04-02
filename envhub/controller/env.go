@@ -56,7 +56,6 @@ func NewEnvController(storage service.EnvStorage, ossStorage service.OssService,
 	}
 }
 
-
 // EnvExistsResponse environment existence check response
 type EnvExistsResponse struct {
 	Exists bool             `json:"exists"`
@@ -204,6 +203,7 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 			env.Backend = b
 		}
 	}
+
 	env.Tags = req.Tags
 	env.BuildConfig = req.BuildConfig
 	env.DeployConfig = req.DeployConfig
@@ -325,6 +325,9 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	}
 	if req.Tools != nil {
 		env.Tools = req.Tools
+	}
+	if author := usernameFromRequest(c); author != "" {
+		env.Author = author
 	}
 	env.UpdatedAt = time.Now()
 

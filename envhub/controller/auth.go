@@ -26,7 +26,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"envhub/models"
-	"envhub/service"
 )
 
 func compassBaseURL() string {
@@ -43,9 +42,9 @@ func RegisterAuthRoutes(r *gin.Engine) {
 }
 
 // CliCallback is the redirect target after Compass SSO login.
-// Compass redirects the browser here; the request therefore carries the
-// user's Compass session cookie.  We verify it, mint a short-lived
-// cli_token, and redirect to the local CLI callback server.
+// Compass redirects the browser here carrying the user's session cookie.
+// We verify it and redirect to the local CLI callback server with the
+// Compass access token so that subsequent requests can use X-Cli-Token directly.
 //
 // Expected query params:
 //
@@ -62,10 +61,8 @@ func CliCallback(c *gin.Context) {
 		return
 	}
 
-	// Forward the browser's Cookie to Compass to verify identity.
 	cookie := c.GetHeader("Cookie")
 	if cookie == "" {
-		// Not logged in — send user to Compass login and come back here.
 		loginURL := fmt.Sprintf(
 			"%s/auth/login?callback=%s",
 			compassBaseURL(),
@@ -75,16 +72,13 @@ func CliCallback(c *gin.Context) {
 		return
 	}
 
-	username, ok := verifyCompassCookie(c, cookie)
+	// Obtain the Compass access token which the CLI will store as X-Cli-Token.
+	accessToken, ok := fetchCompassAccessToken(c, cookie)
 	if !ok {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "unauthorized"})
 		return
 	}
 
-	// Issue a short-lived CLI token valid for 5 minutes.
-	cliToken := service.GlobalCliTokenStore.Issue(cookie, username)
-
-	// Redirect the browser to the local CLI server carrying the token.
 	sep := "?"
 	for _, ch := range redirect {
 		if ch == '?' {
@@ -92,11 +86,11 @@ func CliCallback(c *gin.Context) {
 			break
 		}
 	}
-	target := fmt.Sprintf("%s%scli_token=%s&state=%s", redirect, sep, cliToken, state)
+	target := fmt.Sprintf("%s%scli_token=%s&state=%s", redirect, sep, accessToken, state)
 	c.Redirect(http.StatusFound, target)
 }
 
-// WhoAmI returns the username associated with the X-Cli-Token header.
+// WhoAmI returns the username for the caller identified by X-Cli-Token (Compass Bearer token).
 // GET /auth/whoami
 func WhoAmI(c *gin.Context) {
 	cliToken := c.GetHeader("X-Cli-Token")
@@ -104,12 +98,46 @@ func WhoAmI(c *gin.Context) {
 		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "missing X-Cli-Token header")
 		return
 	}
-	username, ok := service.GlobalCliTokenStore.LookupUsername(cliToken)
+	username, ok := queryCompassUsername(c, cliToken)
 	if !ok {
-		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "cli token expired or invalid")
+		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "invalid or expired token")
 		return
 	}
 	models.JSONSuccess(c, gin.H{"username": username})
+}
+
+// usernameFromRequest extracts the username by calling Compass /api/v1/auth/info.
+// X-Cli-Token is treated as a Compass Bearer token directly.
+// Returns empty string if unable to resolve.
+func usernameFromRequest(c *gin.Context) string {
+	if cliToken := c.GetHeader("X-Cli-Token"); cliToken != "" {
+		username, _ := queryCompassUsername(c, cliToken)
+		return username
+	}
+	if cookie := c.GetHeader("Cookie"); cookie != "" {
+		username, _ := verifyCompassCookie(c, cookie)
+		return username
+	}
+	return ""
+}
+
+// queryCompassUsername calls Compass /api/v1/auth/info with an access token (Bearer)
+// and returns the associated username.
+func queryCompassUsername(c *gin.Context, accessToken string) (string, bool) {
+	authURL := fmt.Sprintf("%s/api/v1/auth/info", compassBaseURL())
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, authURL, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	defer resp.Body.Close()
+
+	return parseCompassUsername(resp.Body)
 }
 
 // verifyCompassCookie validates the cookie against Compass and returns (username, ok).
@@ -127,7 +155,41 @@ func verifyCompassCookie(c *gin.Context, cookie string) (string, bool) {
 	}
 	defer resp.Body.Close()
 
+	return parseCompassUsername(resp.Body)
+}
+
+// fetchCompassAccessToken calls Compass to exchange a cookie for an access token.
+func fetchCompassAccessToken(c *gin.Context, cookie string) (string, bool) {
+	tokenURL := fmt.Sprintf("%s/api/v1/auth/token", compassBaseURL())
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, tokenURL, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Cookie", cookie)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	defer resp.Body.Close()
+
 	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", false
+	}
+	var result struct {
+		Data struct {
+			AccessToken string `json:"access_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.Data.AccessToken == "" {
+		return "", false
+	}
+	return result.Data.AccessToken, true
+}
+
+func parseCompassUsername(r io.Reader) (string, bool) {
+	body, err := io.ReadAll(r)
 	if err != nil {
 		return "", false
 	}

@@ -99,6 +99,7 @@ type Env struct {
 	Name         string                 `json:"name"`            // Environment name
 	Backend      string                 `json:"backend"`         // 后端容器类型: sandbox / k8s / standard / faas / local
 	Owner        string                 `json:"owner"`           // 环境所有者
+	Author       string                 `json:"author"`          // 最后修改人
 	Description  string                 `json:"description"`     // Environment description
 	Version      string                 `json:"version"`         // Version
 	Tags         []string               `json:"tags"`            // Tags

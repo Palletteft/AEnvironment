@@ -26,7 +26,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"envhub/config"
-	"envhub/service"
 )
 
 func compassBaseURL() string {
@@ -47,16 +46,6 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// CLI token issued by /auth/cli-callback after SSO login.
-		if cliToken := c.GetHeader("X-Cli-Token"); cliToken != "" {
-			if _, ok := service.GlobalCliTokenStore.Lookup(cliToken); ok {
-				c.Next()
-				return
-			}
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "cli token expired or invalid, please run `aenv login` again"})
-			return
-		}
-
 		authURL := fmt.Sprintf("%s/api/v1/auth/info", compassBaseURL())
 
 		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, authURL, nil)
@@ -65,12 +54,17 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// Forward Cookie and Authorization so Compass SSO can identify the caller.
-		if cookie := c.GetHeader("Cookie"); cookie != "" {
-			req.Header.Set("Cookie", cookie)
-		}
-		if auth := c.GetHeader("Authorization"); auth != "" {
-			req.Header.Set("Authorization", auth)
+		// X-Cli-Token is a Compass access token; forward it as Bearer.
+		if cliToken := c.GetHeader("X-Cli-Token"); cliToken != "" {
+			req.Header.Set("Authorization", "Bearer "+cliToken)
+		} else {
+			// Forward Cookie and Authorization so Compass SSO can identify the caller.
+			if cookie := c.GetHeader("Cookie"); cookie != "" {
+				req.Header.Set("Cookie", cookie)
+			}
+			if auth := c.GetHeader("Authorization"); auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
 		}
 
 		resp, err := http.DefaultClient.Do(req)
