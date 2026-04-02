@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 
 	"github.com/gin-gonic/gin"
@@ -54,9 +55,13 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// X-Cli-Token is a Compass access token; forward it as Bearer.
+		// X-Cli-Token is the Compass SSO cookie saved during login; forward it as Cookie.
 		if cliToken := c.GetHeader("X-Cli-Token"); cliToken != "" {
-			req.Header.Set("Authorization", "Bearer "+cliToken)
+			decoded, err := url.QueryUnescape(cliToken)
+			if err != nil {
+				decoded = cliToken
+			}
+			req.Header.Set("Cookie", decoded)
 		} else {
 			// Forward Cookie and Authorization so Compass SSO can identify the caller.
 			if cookie := c.GetHeader("Cookie"); cookie != "" {

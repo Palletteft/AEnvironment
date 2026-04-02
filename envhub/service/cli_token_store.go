@@ -77,14 +77,3 @@ func (s *CliTokenStore) Lookup(token string) (cookie string, ok bool) {
 	}
 	return s.cookies[token], true
 }
-
-// LookupUsername returns the username associated with a CLI token.
-func (s *CliTokenStore) LookupUsername(token string) (username string, ok bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	entry, exists := s.entries[token]
-	if !exists || time.Now().After(entry.expiresAt) {
-		return "", false
-	}
-	return entry.username, true
-}
