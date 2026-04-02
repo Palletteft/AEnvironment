@@ -210,6 +210,9 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 	env.Status = status
 	env.CodeURL = req.CodeUrl
 	env.Artifacts = req.Artifacts
+	if owner := usernameFromRequest(c); owner != "" {
+		env.Owner = owner
+	}
 
 	// Set labels
 	labels := map[string]string{
@@ -326,8 +329,8 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	if req.Tools != nil {
 		env.Tools = req.Tools
 	}
-	if author := usernameFromRequest(c); author != "" {
-		env.Author = author
+	if owner := usernameFromRequest(c); owner != "" {
+		env.Owner = owner
 	}
 	env.UpdatedAt = time.Now()
 
