@@ -74,15 +74,27 @@ func TestSandboxEntryHeadersForCustomMCP_UsesServicePort(t *testing.T) {
 func TestGenerateBuiltinTools_IncludesBinaryWriteTool(t *testing.T) {
 	tools := GenerateBuiltinTools([]string{CapabilityFilesystem})
 
-	found := false
+	foundWriteBytes := false
+	foundReadBytes := false
+	foundWriteFiles := false
 	for _, tool := range tools {
-		if tool.Name == "sandbox_write_file_bytes" {
-			found = true
-			break
+		switch tool.Name {
+		case "sandbox_write_file_bytes":
+			foundWriteBytes = true
+		case "sandbox_read_file_bytes":
+			foundReadBytes = true
+		case "sandbox_write_files":
+			foundWriteFiles = true
 		}
 	}
-	if !found {
+	if !foundWriteBytes {
 		t.Fatalf("expected sandbox_write_file_bytes to be generated for filesystem capability")
+	}
+	if !foundReadBytes {
+		t.Fatalf("expected sandbox_read_file_bytes to be generated for filesystem capability")
+	}
+	if !foundWriteFiles {
+		t.Fatalf("expected sandbox_write_files to be generated for filesystem capability")
 	}
 }
 
@@ -98,5 +110,46 @@ func TestSandboxToolDispatcher_WriteFileBytesRejectsInvalidBase64(t *testing.T) 
 	}
 	if result == nil || !result.IsError {
 		t.Fatalf("expected tool error result for invalid base64, got %#v", result)
+	}
+}
+
+func TestSandboxToolDispatcher_WriteFilesRejectsInvalidEntries(t *testing.T) {
+	dispatcher := &SandboxToolDispatcher{}
+
+	result, err := dispatcher.writeFiles(context.Background(), map[string]interface{}{
+		"entries": []interface{}{
+			map[string]interface{}{
+				"path":    "/tmp/a.txt",
+				"content": "hello",
+			},
+			map[string]interface{}{
+				"path":           "/tmp/b.bin",
+				"content_base64": "%%%not-base64%%%",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected no transport error, got %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected tool error result for invalid batch entries, got %#v", result)
+	}
+}
+
+func TestSandboxToolDispatcher_WriteFilesRejectsMissingContent(t *testing.T) {
+	dispatcher := &SandboxToolDispatcher{}
+
+	result, err := dispatcher.writeFiles(context.Background(), map[string]interface{}{
+		"entries": []interface{}{
+			map[string]interface{}{
+				"path": "/tmp/a.txt",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected no transport error, got %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected tool error result for missing batch content, got %#v", result)
 	}
 }

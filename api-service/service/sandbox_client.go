@@ -12,9 +12,9 @@ import (
 
 	backend "envhub/models"
 
+	log "api-service/logger"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/google/uuid"
-	log "api-service/logger"
 )
 
 const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
@@ -70,6 +70,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	var sb sandbox.Sandbox
 	var sandboxID string
 	var tunnelHeaders map[string]string
+	connected := instanceID != ""
 
 	if instanceID != "" {
 		log.Infof("sandbox connect request: instance_id=%s timeout=%d", instanceID, timeout)
@@ -114,9 +115,16 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		tunnelHeaders = createdSb.GetSandboxHeaders()
 	}
 
-	s.mu.Lock()
-	s.sandboxes[sandboxID] = sb
-	s.mu.Unlock()
+	log.Infof("waiting for sandbox builtin readiness: id=%s connected=%v", sandboxID, connected)
+	if err := WaitForSandboxReady(ctx, sb); err != nil {
+		if !connected {
+			if _, killErr := sb.Kill(); killErr != nil {
+				log.Warnf("failed to kill sandbox %s after readiness failure: %v", sandboxID, killErr)
+			}
+		}
+		return nil, fmt.Errorf("sandbox %s did not become ready: %w", sandboxID, err)
+	}
+	log.Infof("sandbox builtin readiness passed: id=%s", sandboxID)
 
 	mcpURL := sb.GetMcpURL()
 	if idx := strings.Index(mcpURL, "://"); idx >= 0 {
@@ -150,6 +158,11 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	}
 
 	capabilities := GetCapabilitiesForTemplate(template)
+
+	s.mu.Lock()
+	s.sandboxes[sandboxID] = sb
+	s.mu.Unlock()
+
 	s.Registry.Register(sandboxID, sb, capabilities, template, mcpURL, servicePort, tunnelHeaders, mcpToken)
 
 	instance := models.NewEnvInstanceWithStatus(
@@ -171,7 +184,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		}
 	}
 
-	log.Infof("sandbox ready: id=%s template=%s mcpURL=%s connected=%v", sandboxID, template, mcpURL, instanceID != "")
+	log.Infof("sandbox ready: id=%s template=%s mcpURL=%s connected=%v", sandboxID, template, mcpURL, connected)
 	return instance, nil
 }
 

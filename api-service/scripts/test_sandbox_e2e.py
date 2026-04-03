@@ -21,6 +21,8 @@ import argparse
 import json
 import sys
 import time
+from urllib.parse import urlparse, urlunparse
+
 import requests
 
 DEFAULT_API_URL = "http://127.0.0.1:8080"
@@ -31,6 +33,17 @@ def step(num, title):
     print(f"\n{'='*60}")
     print(f"  Step {num}: {title}")
     print(f"{'='*60}")
+
+
+def make_proxy_url(instance):
+    raw_host = instance.get("ip") or instance.get("mcp_url") or "127.0.0.1"
+    if "://" not in raw_host:
+        raw_host = f"http://{raw_host}"
+
+    parsed = urlparse(raw_host)
+    host = parsed.hostname or "127.0.0.1"
+    port = str(instance.get("port") or "8081")
+    return urlunparse(("http", f"{host}:{port}", "", "", "", ""))
 
 
 def create_instance(api_url, env_name, token=""):
@@ -78,7 +91,7 @@ def wait_for_ready(api_url, instance_id, token="", max_wait=60):
 
 def list_tools(mcp_url, instance):
     step(3, "获取工具列表 (list_tools)")
-    mcp_proxy_url = instance.get("mcp_url") or f"http://{instance['ip']}:{instance.get('port', '8081')}"
+    mcp_proxy_url = make_proxy_url(instance)
     headers = {
         "Content-Type": "application/json",
         "AEnvCore-MCPProxy-URL": mcp_proxy_url,
@@ -91,23 +104,30 @@ def list_tools(mcp_url, instance):
         "params": {},
     }
     resp = requests.post(f"{mcp_url}/mcp", json=body, headers=headers)
-    data = resp.json()
     print(f"  Status: {resp.status_code}")
-    if "result" in data and "tools" in data["result"]:
-        tools = data["result"]["tools"]
-        print(f"  [OK] 发现 {len(tools)} 个工具:")
-        for t in tools:
-            builtin = " [sandbox_builtin]" if t.get("annotations", {}).get("title") == "sandbox_builtin" else ""
-            print(f"       - {t['name']}: {t.get('description', '')[:60]}{builtin}")
-        return tools
-    else:
-        print(f"  [WARN] 无法获取工具列表: {json.dumps(data, indent=2, ensure_ascii=False)}")
-        return []
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"list_tools 返回了非 JSON 响应: {resp.text}") from exc
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"list_tools HTTP {resp.status_code}: {json.dumps(data, ensure_ascii=False)}")
+    if "error" in data:
+        raise RuntimeError(f"list_tools JSON-RPC error: {data['error']}")
+    if "result" not in data or "tools" not in data["result"]:
+        raise RuntimeError(f"无法获取工具列表: {json.dumps(data, ensure_ascii=False)}")
+
+    tools = data["result"]["tools"]
+    print(f"  [OK] 发现 {len(tools)} 个工具:")
+    for t in tools:
+        builtin = " [sandbox_builtin]" if t.get("annotations", {}).get("title") == "sandbox_builtin" else ""
+        print(f"       - {t['name']}: {t.get('description', '')[:60]}{builtin}")
+    return tools
 
 
 def call_sandbox_tool(mcp_url, instance, tool_name, arguments):
     step(4, f"调用 sandbox 工具 ({tool_name})")
-    mcp_proxy_url = instance.get("mcp_url") or f"http://{instance['ip']}:{instance.get('port', '8081')}"
+    mcp_proxy_url = make_proxy_url(instance)
     headers = {
         "Content-Type": "application/json",
         "AEnvCore-MCPProxy-URL": mcp_proxy_url,
@@ -123,25 +143,30 @@ def call_sandbox_tool(mcp_url, instance, tool_name, arguments):
         },
     }
     resp = requests.post(f"{mcp_url}/mcp", json=body, headers=headers)
-    data = resp.json()
     print(f"  Status: {resp.status_code}")
-    if "result" in data:
-        result = data["result"]
-        is_error = result.get("isError", False)
-        content = result.get("content", [])
-        text = content[0].get("text", "") if content else ""
-        if is_error:
-            print(f"  [ERROR] {text}")
-        else:
-            print(f"  [OK] 输出:")
-            print(f"       {text}")
-        return result
-    elif "error" in data:
-        print(f"  [FAIL] JSON-RPC error: {data['error']}")
-        return None
-    else:
-        print(f"  [FAIL] 未知响应: {json.dumps(data, indent=2)}")
-        return None
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"{tool_name} 返回了非 JSON 响应: {resp.text}") from exc
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"{tool_name} HTTP {resp.status_code}: {json.dumps(data, ensure_ascii=False)}")
+    if "error" in data:
+        raise RuntimeError(f"{tool_name} JSON-RPC error: {data['error']}")
+    if "result" not in data:
+        raise RuntimeError(f"{tool_name} 未知响应: {json.dumps(data, ensure_ascii=False)}")
+
+    result = data["result"]
+    is_error = result.get("isError", False)
+    content = result.get("content", [])
+    text = content[0].get("text", "") if content else ""
+    if is_error:
+        print(f"  [ERROR] {text}")
+        raise RuntimeError(f"{tool_name} 失败: {text}")
+
+    print(f"  [OK] 输出:")
+    print(f"       {text}")
+    return result
 
 
 def delete_instance(api_url, instance_id, token=""):
@@ -173,6 +198,7 @@ def main():
     print("=" * 60)
 
     instance = None
+    exit_code = 0
     try:
         # Step 1: Create instance
         instance = create_instance(args.api_url, args.env_name, args.token)
@@ -205,10 +231,17 @@ def main():
         print("  [SUCCESS] E2E 测试全部通过!")
         print("=" * 60)
 
+    except Exception as exc:
+        exit_code = 1
+        print("\n" + "=" * 60)
+        print(f"  [FAIL] {exc}")
+        print("=" * 60)
     finally:
         # Step 5: Cleanup
         if instance:
             delete_instance(args.api_url, instance["id"], args.token)
+    if exit_code != 0:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

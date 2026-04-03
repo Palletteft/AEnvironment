@@ -31,3 +31,5 @@ parts:
   - caption: Development
     chapters:
       - file: development/development
+      - file: development/sandbox_integrating
+      - file: development/sandbox_builtin_tools

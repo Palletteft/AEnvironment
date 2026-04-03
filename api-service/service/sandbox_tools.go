@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	log "api-service/logger"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/mark3labs/mcp-go/mcp"
-	log "api-service/logger"
 )
 
 const (
@@ -90,6 +90,12 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 				mcp.WithReadOnlyHintAnnotation(true),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to read")),
 			),
+			mcp.NewTool("sandbox_read_file_bytes",
+				mcp.WithDescription("Read a file in the sandbox and return its base64-encoded binary content"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithReadOnlyHintAnnotation(true),
+				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to read")),
+			),
 			mcp.NewTool("sandbox_write_file",
 				mcp.WithDescription("Write content to a file in the sandbox (creates or overwrites)"),
 				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
@@ -101,6 +107,32 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Absolute path of the file to write")),
 				mcp.WithString("content_base64", mcp.Required(), mcp.Description("Base64-encoded binary content to write to the file")),
+			),
+			mcp.NewTool("sandbox_write_files",
+				mcp.WithDescription("Write multiple files to the sandbox in a single request"),
+				mcp.WithTitleAnnotation(SandboxBuiltinAnnotation),
+				mcp.WithArray("entries",
+					mcp.Required(),
+					mcp.Description("Files to write. Each entry must include path and either content or content_base64."),
+					mcp.Items(map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"path": map[string]any{
+								"type":        "string",
+								"description": "Absolute path of the file to write",
+							},
+							"content": map[string]any{
+								"type":        "string",
+								"description": "Text content to write to the file",
+							},
+							"content_base64": map[string]any{
+								"type":        "string",
+								"description": "Base64-encoded binary content to write to the file",
+							},
+						},
+						"required": []string{"path"},
+					}),
+				),
 			),
 			mcp.NewTool("sandbox_list_dir",
 				mcp.WithDescription("List files and directories at the given path in the sandbox"),
@@ -148,6 +180,7 @@ func GenerateBuiltinTools(capabilities []string) []mcp.Tool {
 // sandboxEntry holds a dispatcher, builtin tool definitions, the accessible MCP URL,
 // tunnel routing headers, and the MCP gateway token for an instance.
 type sandboxEntry struct {
+	sandbox       sandbox.Sandbox
 	dispatcher    *SandboxToolDispatcher
 	builtinTools  []mcp.Tool
 	template      string
@@ -164,6 +197,7 @@ type SandboxRegistry struct {
 	instances        map[string]*sandboxEntry
 	store            SandboxStore
 	connectionConfig sandbox.ConnectionConfig
+	readinessProbe   SandboxReadinessProbe
 }
 
 func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig) *SandboxRegistry {
@@ -171,6 +205,7 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 		instances:        make(map[string]*sandboxEntry),
 		store:            store,
 		connectionConfig: connConfig,
+		readinessProbe:   WaitForSandboxReadyWithPollInterval,
 	}
 }
 
@@ -179,6 +214,7 @@ func (r *SandboxRegistry) Register(sandboxID string, sb sandbox.Sandbox, capabil
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.instances[sandboxID] = &sandboxEntry{
+		sandbox:       sb,
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		template:      template,
@@ -223,6 +259,7 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	}
 
 	entry := &sandboxEntry{
+		sandbox:       sb,
 		dispatcher:    NewSandboxToolDispatcher(sb),
 		builtinTools:  GenerateBuiltinTools(capabilities),
 		template:      info.Template,
@@ -244,6 +281,16 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	return entry
 }
 
+func (r *SandboxRegistry) SetReadinessProbe(probe SandboxReadinessProbe) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if probe == nil {
+		r.readinessProbe = WaitForSandboxReadyWithPollInterval
+		return
+	}
+	r.readinessProbe = probe
+}
+
 func (r *SandboxRegistry) getEntry(sandboxID string) *sandboxEntry {
 	r.mu.RLock()
 	entry, ok := r.instances[sandboxID]
@@ -252,6 +299,22 @@ func (r *SandboxRegistry) getEntry(sandboxID string) *sandboxEntry {
 		return entry
 	}
 	return r.lazyLoad(sandboxID)
+}
+
+func (r *SandboxRegistry) ProbeReady(ctx context.Context, sandboxID string, pollInterval time.Duration) error {
+	entry := r.getEntry(sandboxID)
+	if entry == nil {
+		return fmt.Errorf("sandbox instance not found: %s", sandboxID)
+	}
+
+	r.mu.RLock()
+	probe := r.readinessProbe
+	r.mu.RUnlock()
+	if probe == nil {
+		probe = WaitForSandboxReadyWithPollInterval
+	}
+
+	return probe(ctx, entry.sandbox, pollInterval)
 }
 
 func (r *SandboxRegistry) Get(sandboxID string) *SandboxToolDispatcher {
@@ -376,10 +439,14 @@ func (d *SandboxToolDispatcher) CallTool(ctx context.Context, name string, args 
 		return d.executeCommand(ctx, args)
 	case "sandbox_read_file":
 		return d.readFile(ctx, args)
+	case "sandbox_read_file_bytes":
+		return d.readFileBytes(ctx, args)
 	case "sandbox_write_file":
 		return d.writeFile(ctx, args)
 	case "sandbox_write_file_bytes":
 		return d.writeFileBytes(ctx, args)
+	case "sandbox_write_files":
+		return d.writeFiles(ctx, args)
 	case "sandbox_list_dir":
 		return d.listDir(ctx, args)
 	case "sandbox_mkdir":
@@ -431,6 +498,24 @@ func (d *SandboxToolDispatcher) readFile(ctx context.Context, args map[string]in
 	return textResult(content), nil
 }
 
+func (d *SandboxToolDispatcher) readFileBytes(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	path, _ := args["path"].(string)
+	if path == "" {
+		return errorResult("path is required"), nil
+	}
+
+	content, err := d.sb.Files().Read(ctx, path, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"path":           path,
+		"content_base64": base64.StdEncoding.EncodeToString(content),
+		"size_bytes":     len(content),
+	})
+	return textResult(string(payload)), nil
+}
+
 func (d *SandboxToolDispatcher) writeFile(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 	path, _ := args["path"].(string)
 	content, _ := args["content"].(string)
@@ -446,13 +531,20 @@ func (d *SandboxToolDispatcher) writeFile(ctx context.Context, args map[string]i
 	return textResult(string(data)), nil
 }
 
+type sandboxWriteFileEntry struct {
+	Path          string  `json:"path"`
+	Content       *string `json:"content,omitempty"`
+	ContentBase64 *string `json:"content_base64,omitempty"`
+}
+
 func (d *SandboxToolDispatcher) writeFileBytes(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
 	path, _ := args["path"].(string)
 	contentBase64, _ := args["content_base64"].(string)
+	_, hasContentBase64 := args["content_base64"]
 	if path == "" {
 		return errorResult("path is required"), nil
 	}
-	if contentBase64 == "" {
+	if !hasContentBase64 {
 		return errorResult("content_base64 is required"), nil
 	}
 
@@ -466,6 +558,62 @@ func (d *SandboxToolDispatcher) writeFileBytes(ctx context.Context, args map[str
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
 	data, _ := json.Marshal(info)
+	return textResult(string(data)), nil
+}
+
+func (d *SandboxToolDispatcher) writeFiles(ctx context.Context, args map[string]interface{}) (*mcp.CallToolResult, error) {
+	rawEntries, ok := args["entries"]
+	if !ok {
+		return errorResult("entries is required"), nil
+	}
+
+	entryBytes, err := json.Marshal(rawEntries)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to parse entries: %v", err)), nil
+	}
+
+	var entries []sandboxWriteFileEntry
+	if err := json.Unmarshal(entryBytes, &entries); err != nil {
+		return errorResult(fmt.Sprintf("failed to parse entries: %v", err)), nil
+	}
+	if len(entries) == 0 {
+		return errorResult("entries must not be empty"), nil
+	}
+
+	files := make([]sandbox.WriteEntry, 0, len(entries))
+	for idx, entry := range entries {
+		if entry.Path == "" {
+			return errorResult(fmt.Sprintf("entries[%d].path is required", idx)), nil
+		}
+
+		hasText := entry.Content != nil
+		hasBinary := entry.ContentBase64 != nil
+		if hasText == hasBinary {
+			return errorResult(fmt.Sprintf("entries[%d] must provide exactly one of content or content_base64", idx)), nil
+		}
+
+		var data []byte
+		if hasText {
+			data = []byte(*entry.Content)
+		} else {
+			decoded, err := base64.StdEncoding.DecodeString(*entry.ContentBase64)
+			if err != nil {
+				return errorResult(fmt.Sprintf("failed to decode entries[%d].content_base64: %v", idx, err)), nil
+			}
+			data = decoded
+		}
+
+		files = append(files, sandbox.WriteEntry{
+			Path: entry.Path,
+			Data: data,
+		})
+	}
+
+	results, err := d.sb.Files().WriteFiles(ctx, files, "")
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to write files: %v", err)), nil
+	}
+	data, _ := json.Marshal(results)
 	return textResult(string(data)), nil
 }
 

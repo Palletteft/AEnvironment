@@ -732,6 +732,69 @@ class Environment:
             )
             raise ToolError(f"Tool '{actual_tool_name}' execution failed: {str(e)}")
 
+    @staticmethod
+    def _extract_text_content(result: ToolResult) -> str:
+        for item in result.content:
+            if item.get("type") == "text":
+                return item.get("text", "")
+        raise ToolError("tool result did not contain text content")
+
+    async def read_file_text(
+        self,
+        path: str,
+        timeout: Optional[float] = None,
+    ) -> str:
+        """
+        Read a text file from the sandbox.
+
+        Args:
+            path: Absolute path of the file to read
+            timeout: Override default timeout
+
+        Returns:
+            File content as text
+        """
+        if not path:
+            raise ToolError("path is required")
+
+        result = await self.call_tool(
+            "sandbox_read_file",
+            {"path": path},
+            timeout=timeout,
+        )
+        return self._extract_text_content(result)
+
+    async def write_file_text(
+        self,
+        path: str,
+        content: str,
+        timeout: Optional[float] = None,
+    ) -> ToolResult:
+        """
+        Write text content to a file in the sandbox.
+
+        Args:
+            path: Absolute path of the file to write
+            content: Text content to write
+            timeout: Override default timeout
+
+        Returns:
+            Tool execution result from sandbox_write_file
+        """
+        if not path:
+            raise ToolError("path is required")
+        if not isinstance(content, str):
+            raise ToolError("content must be a string")
+
+        return await self.call_tool(
+            "sandbox_write_file",
+            {
+                "path": path,
+                "content": content,
+            },
+            timeout=timeout,
+        )
+
     async def write_file_bytes(
         self,
         path: str,
@@ -764,6 +827,111 @@ class Environment:
                 "path": path,
                 "content_base64": content_base64,
             },
+            timeout=timeout,
+        )
+
+    async def read_file_bytes(
+        self,
+        path: str,
+        timeout: Optional[float] = None,
+    ) -> bytes:
+        """
+        Read binary content from a file in the sandbox.
+
+        Args:
+            path: Absolute path of the file to read
+            timeout: Override default timeout
+
+        Returns:
+            Raw bytes read from the file
+
+        Raises:
+            ToolError: If path is invalid or tool execution fails
+        """
+        if not path:
+            raise ToolError("path is required")
+
+        result = await self.call_tool(
+            "sandbox_read_file_bytes",
+            {"path": path},
+            timeout=timeout,
+        )
+        payload = json.loads(self._extract_text_content(result))
+        content_base64 = payload.get("content_base64")
+        if not isinstance(content_base64, str):
+            raise ToolError("tool result did not contain content_base64")
+        return base64.b64decode(content_base64)
+
+    async def write_files(
+        self,
+        entries: List[Dict[str, Any]],
+        timeout: Optional[float] = None,
+    ) -> ToolResult:
+        """
+        Write multiple files to the sandbox in a single request.
+
+        Each entry must include:
+        - path
+        - exactly one of:
+          - content (str)
+          - content_bytes (bytes)
+          - content_base64 (str)
+
+        Args:
+            entries: File entries to write
+            timeout: Override default timeout
+
+        Returns:
+            Tool execution result from sandbox_write_files
+        """
+        if not isinstance(entries, list):
+            raise ToolError("entries must be a list")
+        if not entries:
+            raise ToolError("entries must not be empty")
+
+        payload_entries = []
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                raise ToolError(f"entries[{idx}] must be an object")
+
+            path = entry.get("path")
+            if not isinstance(path, str) or not path:
+                raise ToolError(f"entries[{idx}].path is required")
+
+            has_text = "content" in entry
+            has_bytes = "content_bytes" in entry
+            has_base64 = "content_base64" in entry
+            if sum([has_text, has_bytes, has_base64]) != 1:
+                raise ToolError(
+                    f"entries[{idx}] must provide exactly one of content, content_bytes, or content_base64"
+                )
+
+            payload = {"path": path}
+            if has_text:
+                content = entry["content"]
+                if not isinstance(content, str):
+                    raise ToolError(f"entries[{idx}].content must be a string")
+                payload["content"] = content
+            elif has_bytes:
+                content_bytes = entry["content_bytes"]
+                if not isinstance(content_bytes, bytes):
+                    raise ToolError(f"entries[{idx}].content_bytes must be bytes")
+                payload["content_base64"] = base64.b64encode(content_bytes).decode(
+                    "ascii"
+                )
+            else:
+                content_base64 = entry["content_base64"]
+                if not isinstance(content_base64, str):
+                    raise ToolError(
+                        f"entries[{idx}].content_base64 must be a string"
+                    )
+                payload["content_base64"] = content_base64
+
+            payload_entries.append(payload)
+
+        return await self.call_tool(
+            "sandbox_write_files",
+            {"entries": payload_entries},
             timeout=timeout,
         )
 
