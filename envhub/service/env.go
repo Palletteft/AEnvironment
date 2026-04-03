@@ -51,6 +51,10 @@ type EnvStorage interface {
 	ListByNames(ctx context.Context, names []string) ([]*models.Env, error)
 	// SearchNamesPaginated 搜索：按 name 模糊匹配、tag 精确匹配，游标分页
 	SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) (names []string, hasMore bool, err error)
+	// CountDistinctNames 返回满足 labels 条件的不重复 name 总数
+	CountDistinctNames(ctx context.Context, labels map[string]string) (int64, error)
+	// CountSearchNames 返回满足 nameKeyword/tag 条件的不重复 name 总数
+	CountSearchNames(ctx context.Context, nameKeyword, tag string) (int64, error)
 	// ListVersionsByName 返回指定 name 的所有版本号
 	ListVersionsByName(ctx context.Context, name string) ([]string, error)
 	Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error)

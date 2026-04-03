@@ -127,14 +127,14 @@ func entityToEnv(entity *dao.EnvEnvironment) (*models.Env, error) {
 		backend = "sandbox"
 	}
 	env := &models.Env{
-		ID:         key,
-		Name:       entity.Name,
-		Version:    entity.Version,
-		Backend:    backend,
-		Owner:      entity.Owner,
-		Status:     models.EnvStatusByName(entity.Status),
-		CreatedAt:  entity.CreatedAt,
-		UpdatedAt:  entity.UpdatedAt,
+		ID:        key,
+		Name:      entity.Name,
+		Version:   entity.Version,
+		Backend:   backend,
+		Owner:     entity.Owner,
+		Status:    models.EnvStatusByName(entity.Status),
+		CreatedAt: entity.CreatedAt,
+		UpdatedAt: entity.UpdatedAt,
 	}
 
 	if entity.Description != nil {
@@ -368,7 +368,7 @@ func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[str
 	}
 
 	var names []string
-	if err := query.Order("name").Limit(limit + 1).Pluck("name", &names).Error; err != nil {
+	if err := query.Order("name").Limit(limit+1).Pluck("name", &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to list names: %w", err)
 	}
 
@@ -417,7 +417,7 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 	}
 
 	var names []string
-	if err := query.Order("name").Limit(limit + 1).Pluck("name", &names).Error; err != nil {
+	if err := query.Order("name").Limit(limit+1).Pluck("name", &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to search env names: %w", err)
 	}
 
@@ -426,6 +426,40 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 		names = names[:limit]
 	}
 	return names, hasMore, nil
+}
+
+// CountDistinctNames 返回满足 labels 条件的不重复 name 总数
+func (s *MySQLEnvStorage) CountDistinctNames(ctx context.Context, labels map[string]string) (int64, error) {
+	database := db.Client.GetReadDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{})
+	if name, ok := labels["name"]; ok && name != "" {
+		query = query.Where("name = ?", name)
+	}
+	if version, ok := labels["version"]; ok && version != "" {
+		query = query.Where("version = ?", version)
+	}
+	var count int64
+	if err := query.Distinct("name").Count(&count).Error; err != nil {
+		return 0, fmt.Errorf("failed to count distinct names: %w", err)
+	}
+	return count, nil
+}
+
+// CountSearchNames 返回满足 nameKeyword/tag 条件的不重复 name 总数
+func (s *MySQLEnvStorage) CountSearchNames(ctx context.Context, nameKeyword, tag string) (int64, error) {
+	database := db.Client.GetReadDB(ctx)
+	query := database.Model(&dao.EnvEnvironment{})
+	if nameKeyword != "" {
+		query = query.Where("name LIKE ?", "%"+nameKeyword+"%")
+	}
+	if tag != "" {
+		query = query.Where("JSON_CONTAINS(tags, JSON_QUOTE(?), '$')", tag)
+	}
+	var count int64
+	if err := query.Distinct("name").Count(&count).Error; err != nil {
+		return 0, fmt.Errorf("failed to count search names: %w", err)
+	}
+	return count, nil
 }
 
 // ListVersionsByName returns all version strings for a given environment name

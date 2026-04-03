@@ -163,6 +163,7 @@ type CursorPageResponse struct {
 	NextCursor string      `json:"nextCursor"` // 下一页游标，空表示无更多
 	HasMore    bool        `json:"hasMore"`
 	PageSize   int         `json:"pageSize"`
+	Total      int64       `json:"total"` // 满足过滤条件的环境总数（不含分页）
 }
 
 // NewPageResponse 创建分页响应
@@ -181,7 +182,7 @@ func NewPageResponse(items interface{}, total, page, pageSize int) *Response {
 }
 
 // NewCursorPageResponse 创建游标分页响应
-func NewCursorPageResponse(items interface{}, nextCursor string, hasMore bool, pageSize int) *Response {
+func NewCursorPageResponse(items interface{}, nextCursor string, hasMore bool, pageSize int, total int64) *Response {
 	return &Response{
 		Success: true,
 		Code:    0,
@@ -191,6 +192,7 @@ func NewCursorPageResponse(items interface{}, nextCursor string, hasMore bool, p
 			NextCursor: nextCursor,
 			HasMore:    hasMore,
 			PageSize:   pageSize,
+			Total:      total,
 		},
 	}
 }
@@ -201,6 +203,6 @@ func JSONPage(c *gin.Context, items interface{}, total, page, pageSize int) {
 }
 
 // JSONCursorPage 游标分页成功响应
-func JSONCursorPage(c *gin.Context, items interface{}, nextCursor string, hasMore bool, pageSize int) {
-	c.JSON(http.StatusOK, NewCursorPageResponse(items, nextCursor, hasMore, pageSize))
+func JSONCursorPage(c *gin.Context, items interface{}, nextCursor string, hasMore bool, pageSize int, total int64) {
+	c.JSON(http.StatusOK, NewCursorPageResponse(items, nextCursor, hasMore, pageSize, total))
 }

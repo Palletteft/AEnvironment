@@ -538,13 +538,19 @@ func (ctrl *EnvController) ListEnvsPaged(c *gin.Context) {
 	cursor := c.Query("cursor")
 	pageSize := parsePageSize(c)
 
+	total, err := ctrl.storage.CountDistinctNames(c.Request.Context(), nil)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	names, hasMore, err := ctrl.storage.ListNamesPaginated(c.Request.Context(), nil, cursor, pageSize)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if len(names) == 0 {
-		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize)
+		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize, total)
 		return
 	}
 
@@ -576,7 +582,7 @@ func (ctrl *EnvController) ListEnvsPaged(c *gin.Context) {
 		nextCursor = items[len(items)-1].Name
 	}
 
-	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize)
+	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize, total)
 }
 
 // SearchEnvs 前端搜索接口：按 name、tag 搜索，游标分页
@@ -587,13 +593,19 @@ func (ctrl *EnvController) SearchEnvs(c *gin.Context) {
 	cursor := c.Query("cursor")
 	pageSize := parsePageSize(c)
 
+	total, err := ctrl.storage.CountSearchNames(c.Request.Context(), nameKeyword, tag)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	names, hasMore, err := ctrl.storage.SearchNamesPaginated(c.Request.Context(), nameKeyword, tag, cursor, pageSize)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if len(names) == 0 {
-		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize)
+		models.JSONCursorPage(c, []*EnvWithVersions{}, "", false, pageSize, total)
 		return
 	}
 
@@ -625,7 +637,7 @@ func (ctrl *EnvController) SearchEnvs(c *gin.Context) {
 		nextCursor = items[len(items)-1].Name
 	}
 
-	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize)
+	models.JSONCursorPage(c, items, nextCursor, hasMore, pageSize, total)
 }
 
 // buildEnvWithVersionsItem 从单个 name 的 env 列表构建 EnvWithVersions
