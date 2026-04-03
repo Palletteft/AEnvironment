@@ -60,7 +60,8 @@ def pull(name, version, work_dir, force):
 
     actual_version = env.get("version", version)
 
-    if not env.get("codeUrl"):
+    code_url = env.get("codeUrl") or env.get("code_url", "")
+    if not code_url:
         click.echo(
             f"❌ aenv:{name}:{actual_version} has no source code (codeUrl is empty). "
             "Only envs pushed with source code can be pulled.",
@@ -83,7 +84,7 @@ def pull(name, version, work_dir, force):
     ctx = StorageContext(
         src_url=dest_dir,
         dest_url=dest_dir,
-        infos={"name": name, "version": actual_version, "code_url": env.get("codeUrl", "")},
+        infos={"name": name, "version": actual_version, "code_url": code_url},
     )
     ok = storage.download(ctx)
     if not ok:

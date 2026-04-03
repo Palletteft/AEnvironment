@@ -516,10 +516,25 @@ class DockerArtifactBuilder(ArtifactBuilder):
             full_image_name = f"{image_name}:{tag}"
             print(f"Removing local image: {full_image_name}")
             try:
-                self.docker_client.images.remove(full_image_name, force=False, noprune=False)
-                print(f"Removed local image: {full_image_name}")
+                # noprune=True: only untag, don't attempt to delete the image ID.
+                # This avoids "image has dependent child images" errors when child
+                # images (e.g. intermediate build cache layers) still reference the
+                # same image ID. The underlying image will be reclaimed by the
+                # dangling-image prune below once all children are gone.
+                self.docker_client.images.remove(full_image_name, force=False, noprune=True)
+                print(f"Removed local image tag: {full_image_name}")
             except Exception as e:
                 print(f"Warning: failed to remove local image {full_image_name}: {e}")
+
+        # Prune dangling images (untagged + no dependents) to actually free disk space.
+        try:
+            result = self.docker_client.images.prune(filters={"dangling": True})
+            deleted = result.get("ImagesDeleted") or []
+            if deleted:
+                reclaimed_mb = result.get("SpaceReclaimed", 0) // 1024 // 1024
+                print(f"Pruned {len(deleted)} dangling image(s), reclaimed {reclaimed_mb} MB")
+        except Exception as e:
+            print(f"Warning: failed to prune dangling images: {e}")
 
 
 SANDBOX_PLATFORM = "linux/amd64"
