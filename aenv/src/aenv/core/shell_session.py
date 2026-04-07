@@ -1,16 +1,14 @@
 """
-Shell session support for sandbox-backed environments.
+Shell session support for sandbox-backed environments using native PTY APIs.
 """
 
 import asyncio
 import base64
 import json
-import os
 import re
-import shlex
 import uuid
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from aenv.core.exceptions import ShellSessionError
 
@@ -19,8 +17,10 @@ if TYPE_CHECKING:
 
 
 MARKER_PREFIX = "__AENV_SHELL_MARKER__"
-TOKEN_VERSION = 1
-DEFAULT_SHELL_POLL_INTERVAL = 0.5
+MARKER_PATTERN = re.compile(
+    rb"__AENV_SHELL_MARKER__:(?P<marker>[0-9a-f]+):(?P<code>-?\d+)\r?\n?"
+)
+TOKEN_VERSION = 2
 
 
 @dataclass
@@ -37,20 +37,11 @@ class ShellSessionState:
     env_name: str
     instance_id: str
     sandbox_id: str
-    session_id: str
-    session_dir: str
-    input_path: str
-    output_path: str
-    shell_pid_path: str
-    keepalive_pid_path: str
+    pty_pid: int
     user: str
     cwd: str
     cols: int
     rows: int
-    offset: int = 0
-    pending_marker: Optional[str] = None
-    pending_start_offset: Optional[int] = None
-    pending_payload_path: Optional[str] = None
 
     def to_token(self) -> str:
         payload = {"version": TOKEN_VERSION, "state": asdict(self)}
@@ -81,11 +72,119 @@ class ShellSessionState:
             raise ShellSessionError("Incomplete shell session token") from exc
 
 
+def _load_native_pty_sdk() -> tuple[Any, Any]:
+    try:
+        from sandbox_base import AsyncSandbox
+        from sandbox_base.sandbox.commands.command_handle import PtySize
+    except ImportError as exc:
+        raise ShellSessionError(
+            "Native sandbox PTY support requires agent-sandbox-shopee to be installed"
+        ) from exc
+
+    return AsyncSandbox, PtySize
+
+
+async def connect_native_sandbox(sandbox_id: str) -> Any:
+    AsyncSandbox, _ = _load_native_pty_sdk()
+    try:
+        return await AsyncSandbox.connect(sandbox_id)
+    except Exception as exc:
+        raise ShellSessionError(
+            f"Failed to connect to sandbox '{sandbox_id}' using native PTY SDK: {exc}"
+        ) from exc
+
+
 class ShellSession:
-    def __init__(self, env: "Environment", state: ShellSessionState):
+    def __init__(
+        self,
+        env: "Environment",
+        state: ShellSessionState,
+        sandbox: Any,
+        handle: Any,
+    ):
         self._env = env
         self._state = state
+        self._sandbox = sandbox
+        self._handle = handle
         self._closed = False
+        self._buffer = bytearray()
+        self._data_event = asyncio.Event()
+        self._pending_marker: Optional[str] = None
+        self._pending_start_offset: Optional[int] = None
+
+    @classmethod
+    async def create(
+        cls,
+        env: "Environment",
+        *,
+        user: str,
+        cwd: str,
+        cols: int,
+        rows: int,
+    ) -> "ShellSession":
+        AsyncSandbox, PtySize = _load_native_pty_sdk()
+        if env.dummy_instance_ip:
+            raise ShellSessionError(
+                "Native shell sessions are not available in dummy_instance_ip mode"
+            )
+        if not env._instance:
+            raise ShellSessionError("Environment instance is not available")
+
+        sandbox_id = env._instance.id
+        buffered_data: list[bytes] = []
+        try:
+            sandbox = await AsyncSandbox.connect(sandbox_id)
+            handle = await sandbox.pty.create(
+                PtySize(rows=rows, cols=cols),
+                on_data=buffered_data.append,
+                user=user,
+                cwd=cwd or None,
+                envs={},
+            )
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to create native shell session in sandbox '{sandbox_id}': {exc}"
+            ) from exc
+
+        state = ShellSessionState(
+            env_name=env.env_name,
+            instance_id=env._instance.id,
+            sandbox_id=sandbox_id,
+            pty_pid=handle.pid,
+            user=user,
+            cwd=cwd,
+            cols=cols,
+            rows=rows,
+        )
+        session = cls(env, state, sandbox, handle)
+        session._bind_handle(handle)
+        for chunk in buffered_data:
+            await session._on_pty_data(chunk)
+        return session
+
+    @classmethod
+    async def attach(
+        cls,
+        env: "Environment",
+        state: ShellSessionState,
+    ) -> "ShellSession":
+        _, _ = _load_native_pty_sdk()
+        buffered_data: list[bytes] = []
+        try:
+            sandbox = await connect_native_sandbox(state.sandbox_id)
+            handle = await sandbox.pty.connect(
+                state.pty_pid, on_data=buffered_data.append
+            )
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to attach to native shell session '{state.pty_pid}': {exc}"
+            ) from exc
+
+        session = cls(env, state, sandbox, handle)
+        session._bind_handle(handle)
+        for chunk in buffered_data:
+            await session._on_pty_data(chunk)
+        return session
 
     @property
     def token(self) -> str:
@@ -93,7 +192,7 @@ class ShellSession:
 
     @property
     def pid(self) -> int:
-        return self._read_pid_from_state(default=0)
+        return self._state.pty_pid
 
     @property
     def sandbox_id(self) -> str:
@@ -109,161 +208,137 @@ class ShellSession:
     async def send(self, text: str) -> None:
         if self._closed:
             raise ShellSessionError("Shell session is already closed")
-        if self._state.pending_marker:
+        if self._pending_marker:
             raise ShellSessionError("Shell session already has a pending command")
         if not isinstance(text, str) or not text:
             raise ShellSessionError("text must be a non-empty string")
 
         await self._ensure_alive()
-        offset = await self._get_output_size()
         marker = uuid.uuid4().hex
-        payload_path = os.path.join(
-            self._state.session_dir, f"payload-{marker}.sh"
-        )
-
         command_text = text if text.endswith("\n") else f"{text}\n"
-        command_text += (
-            f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
-        )
-        await self._env.write_file_text(payload_path, command_text)
-        await self._env._run_sandbox_command(
-            f"cat {shlex.quote(payload_path)} > {shlex.quote(self._state.input_path)}"
-        )
+        command_text += f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
 
-        self._state.pending_marker = marker
-        self._state.pending_start_offset = offset
-        self._state.pending_payload_path = payload_path
+        try:
+            await self._sandbox.pty.send_stdin(self.pid, command_text.encode("utf-8"))
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to send input to shell session '{self.pid}': {exc}"
+            ) from exc
 
-    async def wait(
-        self,
-        timeout: Optional[float] = None,
-        poll_interval: float = DEFAULT_SHELL_POLL_INTERVAL,
-    ) -> ShellResult:
+        self._pending_marker = marker
+        self._pending_start_offset = len(self._buffer)
+
+    async def wait(self, timeout: Optional[float] = None) -> ShellResult:
         if self._closed:
             raise ShellSessionError("Shell session is already closed")
-        if not self._state.pending_marker or self._state.pending_start_offset is None:
+        if not self._pending_marker or self._pending_start_offset is None:
             raise ShellSessionError("Shell session has no pending command")
 
-        await self._ensure_alive()
-        start = asyncio.get_event_loop().time()
-        marker_bytes = self._state.pending_marker.encode("ascii")
-        read_offset = self._state.pending_start_offset
+        loop = asyncio.get_event_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        marker_bytes = self._pending_marker.encode("ascii")
 
         while True:
-            chunk = await self._read_output_chunk(read_offset)
-            if chunk:
-                match = re.search(
-                    rb"__AENV_SHELL_MARKER__:(?P<marker>[0-9a-f]+):(?P<code>-?\d+)\r?\n?",
-                    chunk,
+            match = self._find_marker(marker_bytes)
+            if match:
+                stdout_bytes, exit_code, consume_to = match
+                del self._buffer[:consume_to]
+                self._pending_marker = None
+                self._pending_start_offset = None
+                return ShellResult(
+                    pid=self.pid,
+                    stdout=stdout_bytes.decode("utf-8", errors="replace"),
+                    stderr="",
+                    exit_code=exit_code,
                 )
-                if match and match.group("marker") == marker_bytes:
-                    stdout_bytes = chunk[: match.start()]
-                    exit_code = int(match.group("code").decode("ascii"))
-                    read_offset += match.end()
-                    self._state.offset = read_offset
-                    await self._cleanup_payload()
-                    self._state.pending_marker = None
-                    self._state.pending_start_offset = None
-                    self._state.pending_payload_path = None
-                    return ShellResult(
-                        pid=self.pid,
-                        stdout=stdout_bytes.decode("utf-8", errors="replace"),
-                        stderr="",
-                        exit_code=exit_code,
-                    )
 
-            if timeout is not None and asyncio.get_event_loop().time() - start > timeout:
-                raise ShellSessionError("Timed out waiting for shell command to finish")
+            if self._handle.exit_code is not None:
+                self._pending_marker = None
+                self._pending_start_offset = None
+                raise ShellSessionError(
+                    f"Shell session exited before command completed (exit_code={self._handle.exit_code})"
+                )
 
-            await asyncio.sleep(poll_interval)
+            timeout_remaining = None
+            if deadline is not None:
+                timeout_remaining = deadline - loop.time()
+                if timeout_remaining <= 0:
+                    raise ShellSessionError("Timed out waiting for shell command to finish")
+
+            self._data_event.clear()
+            try:
+                await asyncio.wait_for(self._data_event.wait(), timeout=timeout_remaining)
+            except asyncio.TimeoutError as exc:
+                raise ShellSessionError(
+                    "Timed out waiting for shell command to finish"
+                ) from exc
+
+    async def run(self, text: str, timeout: Optional[float] = None) -> ShellResult:
+        await self.send(text)
+        return await self.wait(timeout=timeout)
 
     async def close(self) -> bool:
         if self._closed:
             return True
 
-        kill_script = f"""
-set +e
-if [ -s {shlex.quote(self._state.shell_pid_path)} ]; then
-  kill $(cat {shlex.quote(self._state.shell_pid_path)}) >/dev/null 2>&1 || true
-fi
-if [ -s {shlex.quote(self._state.keepalive_pid_path)} ]; then
-  kill $(cat {shlex.quote(self._state.keepalive_pid_path)}) >/dev/null 2>&1 || true
-fi
-rm -rf {shlex.quote(self._state.session_dir)}
-"""
-        await self._env._run_sandbox_command(kill_script)
-        self._closed = True
+        try:
+            await self._sandbox.pty.kill(self.pid)
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to close shell session '{self.pid}': {exc}"
+            ) from exc
+        finally:
+            if hasattr(self._handle, "disconnect"):
+                try:
+                    await self._handle.disconnect()
+                except Exception:
+                    pass
+            self._closed = True
+
         return True
 
     async def resize(self, cols: int, rows: int) -> None:
         if cols <= 0 or rows <= 0:
             raise ShellSessionError("cols and rows must be positive integers")
+
+        _, PtySize = _load_native_pty_sdk()
+        try:
+            await self._sandbox.pty.resize(
+                self.pid,
+                PtySize(rows=rows, cols=cols),
+            )
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to resize shell session '{self.pid}': {exc}"
+            ) from exc
+
         self._state.cols = cols
         self._state.rows = rows
 
+    def _bind_handle(self, handle: Any) -> None:
+        self._handle = handle
+        self._handle._on_pty = self._on_pty_data
+
+    async def _on_pty_data(self, data: bytes) -> None:
+        self._buffer.extend(data)
+        self._data_event.set()
+
     async def _ensure_alive(self) -> None:
-        pid = self._read_pid_from_state()
-        await self._env._run_sandbox_command(
-            f"kill -0 {pid}",
-            timeout=10.0,
-        )
-
-    def _read_pid_from_state(self, default: Optional[int] = None) -> int:
-        cached = getattr(self, "_cached_pid", None)
-        if cached is not None:
-            return int(cached)
-        if default is not None:
-            return default
-        raise ShellSessionError("Shell session PID is not available")
-
-    async def refresh_pid(self) -> int:
-        output = await self._env._run_sandbox_command(
-            f"cat {shlex.quote(self._state.shell_pid_path)}"
-        )
-        try:
-            pid = int(output.strip())
-        except ValueError as exc:
-            raise ShellSessionError("Failed to read shell PID") from exc
-        self._cached_pid = pid
-        return pid
-
-    async def _get_output_size(self) -> int:
-        output = await self._env._run_sandbox_command(
-            f"if [ -f {shlex.quote(self._state.output_path)} ]; then wc -c < {shlex.quote(self._state.output_path)}; else echo 0; fi"
-        )
-        try:
-            return int(output.strip() or "0")
-        except ValueError as exc:
-            raise ShellSessionError("Failed to determine shell output size") from exc
-
-    async def _read_output_chunk(self, offset: int) -> bytes:
-        script = f"""
-python3 - <<'PY'
-import base64
-from pathlib import Path
-
-path = Path({self._python_string(self._state.output_path)})
-offset = {offset}
-data = b''
-if path.exists():
-    with path.open('rb') as fh:
-        fh.seek(offset)
-        data = fh.read()
-print(base64.b64encode(data).decode('ascii'))
-PY
-"""
-        encoded = await self._env._run_sandbox_command(script)
-        encoded = encoded.strip()
-        if not encoded:
-            return b""
-        return base64.b64decode(encoded.encode("ascii"))
-
-    async def _cleanup_payload(self) -> None:
-        if self._state.pending_payload_path:
-            await self._env._run_sandbox_command(
-                f"rm -f {shlex.quote(self._state.pending_payload_path)}"
+        if self._handle.exit_code is not None:
+            raise ShellSessionError(
+                f"Shell session is no longer running (exit_code={self._handle.exit_code})"
             )
 
-    @staticmethod
-    def _python_string(value: str) -> str:
-        return repr(value)
+    def _find_marker(self, marker_bytes: bytes) -> Optional[tuple[bytes, int, int]]:
+        if self._pending_start_offset is None:
+            return None
+
+        chunk = bytes(self._buffer[self._pending_start_offset :])
+        match = MARKER_PATTERN.search(chunk)
+        if not match or match.group("marker") != marker_bytes:
+            return None
+
+        stdout_bytes = chunk[: match.start()]
+        exit_code = int(match.group("code").decode("ascii"))
+        consume_to = self._pending_start_offset + match.end()
+        return stdout_bytes, exit_code, consume_to

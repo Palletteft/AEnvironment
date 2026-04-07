@@ -41,6 +41,7 @@ dependencies = [
     "starlette>=0.27.0",
     "urllib3>=1.26.0",
     "docker>=6.0.0",
+    "agent-sandbox-shopee>=0.5.1",
 ]
 
 [project.optional-dependencies]
