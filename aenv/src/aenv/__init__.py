@@ -30,7 +30,7 @@ from aenv.core.models import EnvInstance, EnvStatus
 from aenv.core.shell_session import ShellResult, ShellSession
 from aenv.core.tool import Tool, get_registry, register_tool
 
-__version__ = "0.1.45"
+__version__ = "0.1.43"
 __all__ = [
     "Tool",
     "register_tool",
