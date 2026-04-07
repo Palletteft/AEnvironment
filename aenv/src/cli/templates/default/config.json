@@ -12,7 +12,7 @@
   ],
   "buildConfig": {
     "dockerfile": "./Dockerfile",
-    "type": "sandbox"
+    "type": "remote"
   },
   "testConfig": {
     "script": ""

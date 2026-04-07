@@ -29,7 +29,7 @@ from aenv.core.function_registry import (
 from aenv.core.models import EnvInstance, EnvStatus
 from aenv.core.tool import Tool, get_registry, register_tool
 
-__version__ = "0.1.42"
+__version__ = "0.1.45"
 __all__ = [
     "Tool",
     "register_tool",
