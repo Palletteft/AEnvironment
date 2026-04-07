@@ -21,7 +21,9 @@ import asyncio
 import base64
 import json
 import os
+import shlex
 import traceback
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
@@ -34,9 +36,10 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from aenv.client.scheduler_client import AEnvSchedulerClient
-from aenv.core.exceptions import EnvironmentError, ToolError
+from aenv.core.exceptions import EnvironmentError, ShellSessionError, ToolError
 from aenv.core.logging import getLogger
 from aenv.core.models import EnvInstance, EnvStatus
+from aenv.core.shell_session import ShellSession, ShellSessionState
 from aenv.core.tool import Tool
 
 logger = getLogger("aenv.environment", "colored")
@@ -158,6 +161,7 @@ class Environment:
         self.env_name = env_name
         self.datasource = datasource
         self.instance_id = instance_id
+        self._owns_instance = instance_id is None
         self.environment_variables = environment_variables or {}
         self.arguments = arguments or []
         self.dummy_instance_ip = os.getenv("DUMMY_INSTANCE_IP")
@@ -297,7 +301,7 @@ class Environment:
                 self._mcp_client = None
 
         if self._client:
-            if self._instance and not self.dummy_instance_ip:
+            if self._instance and not self.dummy_instance_ip and self._owns_instance:
                 try:
                     logger.debug(
                         f"{self._log_prefix()} Deleting environment instance: {self._instance.id}"
@@ -947,6 +951,123 @@ class Environment:
             "created_at": self._instance.created_at,
             "updated_at": self._instance.updated_at,
         }
+
+    async def _run_sandbox_command(
+        self,
+        command: str,
+        cwd: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> str:
+        if not command:
+            raise ShellSessionError("command is required")
+
+        args: Dict[str, Any] = {"command": command}
+        if cwd:
+            args["cwd"] = cwd
+
+        result = await self.call_tool("sandbox_execute_command", args, timeout=timeout)
+        if result.is_error:
+            raise ShellSessionError(
+                f"sandbox_execute_command failed: {result.content}"
+            )
+        return self._extract_text_content(result)
+
+    async def create_shell_session(
+        self,
+        *,
+        user: str = "user",
+        cwd: str = "",
+        cols: int = 80,
+        rows: int = 24,
+    ) -> ShellSession:
+        await self._ensure_initialized()
+        await self._ensure_sandbox_shell_support()
+
+        session_id = uuid.uuid4().hex
+        session_dir = f"/tmp/aenv-shell-sessions/{session_id}"
+        input_path = f"{session_dir}/stdin.fifo"
+        output_path = f"{session_dir}/stdout.log"
+        shell_pid_path = f"{session_dir}/shell.pid"
+        keepalive_pid_path = f"{session_dir}/keepalive.pid"
+
+        launch_script = f"""
+set -e
+mkdir -p {shlex.quote(session_dir)}
+rm -f {shlex.quote(input_path)} {shlex.quote(output_path)} {shlex.quote(shell_pid_path)} {shlex.quote(keepalive_pid_path)}
+mkfifo {shlex.quote(input_path)}
+: > {shlex.quote(output_path)}
+nohup /bin/sh -c 'exec tail -f /dev/null > "$1"' sh {shlex.quote(input_path)} >/dev/null 2>&1 &
+echo $! > {shlex.quote(keepalive_pid_path)}
+nohup /bin/sh -c 'exec /bin/bash -l < "$1" >> "$2" 2>&1' sh {shlex.quote(input_path)} {shlex.quote(output_path)} >/dev/null 2>&1 &
+echo $! > {shlex.quote(shell_pid_path)}
+"""
+        await self._run_sandbox_command(launch_script, cwd=cwd or None)
+
+        state = ShellSessionState(
+            env_name=self.env_name,
+            instance_id=self._instance.id,
+            sandbox_id=self._instance.id,
+            session_id=session_id,
+            session_dir=session_dir,
+            input_path=input_path,
+            output_path=output_path,
+            shell_pid_path=shell_pid_path,
+            keepalive_pid_path=keepalive_pid_path,
+            user=user,
+            cwd=cwd,
+            cols=cols,
+            rows=rows,
+        )
+        session = ShellSession(self, state)
+        await session.refresh_pid()
+        state.offset = await session._get_output_size()
+        if cwd:
+            await session.send(f"cd {shlex.quote(cwd)}")
+            await session.wait(timeout=30.0)
+        return session
+
+    async def attach_shell_session(self, token: str) -> ShellSession:
+        state = ShellSessionState.from_token(token)
+        if state.env_name != self.env_name:
+            raise ShellSessionError(
+                f"Shell session token belongs to environment '{state.env_name}', not '{self.env_name}'"
+            )
+
+        if self._initialized:
+            if not self._instance or self._instance.id != state.instance_id:
+                raise ShellSessionError(
+                    "Environment is initialized with a different instance"
+                )
+        else:
+            if self.instance_id and self.instance_id != state.instance_id:
+                raise ShellSessionError(
+                    "Environment was configured with a different instance_id"
+                )
+            self.instance_id = state.instance_id
+            self._owns_instance = False
+            await self._ensure_initialized()
+
+        await self._ensure_sandbox_shell_support()
+        session = ShellSession(self, state)
+        await session.refresh_pid()
+        return session
+
+    async def _ensure_sandbox_shell_support(self) -> None:
+        tools = await self.list_tools()
+        available = {
+            str(tool.get("name", "")).split("/", 1)[-1]
+            for tool in tools
+            if isinstance(tool, dict)
+        }
+        required = {
+            "sandbox_execute_command",
+            "sandbox_write_file",
+        }
+        missing = sorted(required - available)
+        if missing:
+            raise ShellSessionError(
+                f"Sandbox shell sessions require sandbox builtin tools, missing: {', '.join(missing)}"
+            )
 
     async def _ensure_initialized(self):
         """Ensure environment is initialized, with proper async locking."""

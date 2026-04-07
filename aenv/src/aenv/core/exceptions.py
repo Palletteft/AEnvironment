@@ -54,6 +54,12 @@ class EnvironmentError(AEnvError):
         self.env_name = env_name
 
 
+class ShellSessionError(EnvironmentError):
+    """Exception raised when sandbox shell session operations fail."""
+
+    pass
+
+
 class ToolTimeoutError(ToolError):
     """Exception raised when tool execution times out."""
 
