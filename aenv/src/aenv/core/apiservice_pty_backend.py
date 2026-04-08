@@ -11,6 +11,7 @@ import base64
 import inspect
 import json
 import logging
+from contextlib import suppress
 from typing import Callable, Optional
 
 import httpx
@@ -29,6 +30,9 @@ class ApiServicePtyHandle:
         self._sse_task: Optional[asyncio.Task] = None
         self._on_pty: Optional[Callable[[bytes], None]] = None
         self._connected = asyncio.Event()
+        self._disconnecting = False
+        self._client: Optional[httpx.AsyncClient] = None
+        self._response: Optional[httpx.Response] = None
 
     @property
     def pid(self) -> int:
@@ -39,12 +43,24 @@ class ApiServicePtyHandle:
         return self._exit_code
 
     async def disconnect(self) -> None:
+        self._disconnecting = True
+        # Close the SSE response first so the reader task can exit cleanly.
+        if self._response is not None:
+            with suppress(Exception):
+                await self._response.aclose()
+        elif self._client is not None:
+            with suppress(Exception):
+                await self._client.aclose()
+
         if self._sse_task and not self._sse_task.done():
-            self._sse_task.cancel()
             try:
-                await self._sse_task
-            except asyncio.CancelledError:
-                pass
+                await asyncio.wait_for(self._sse_task, timeout=5.0)
+            except asyncio.TimeoutError:
+                self._sse_task.cancel()
+                try:
+                    await self._sse_task
+                except asyncio.CancelledError:
+                    pass
 
 
 class ApiServicePtyBackend:
@@ -113,43 +129,62 @@ class ApiServicePtyBackend:
         on_data: Callable[[bytes], None],
         handle: ApiServicePtyHandle,
     ) -> None:
+        client: Optional[httpx.AsyncClient] = None
+        stream_cm = None
+        response: Optional[httpx.Response] = None
         try:
-            async with httpx.AsyncClient(
+            client = httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
-            ) as client:
-                async with client.stream(
-                    "GET",
-                    f"{self._base_url}/pty/{pid}/output",
-                    headers=self._headers,
-                ) as resp:
-                    resp.raise_for_status()
-                    handle._connected.set()
-                    logger.debug("SSE output stream connected for pid=%d", pid)
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        try:
-                            payload = json.loads(line[6:])
-                        except json.JSONDecodeError:
-                            continue
+            )
+            handle._client = client
+            stream_cm = client.stream(
+                "GET",
+                f"{self._base_url}/pty/{pid}/output",
+                headers=self._headers,
+            )
+            response = await stream_cm.__aenter__()
+            handle._response = response
+            response.raise_for_status()
+            handle._connected.set()
+            logger.debug("SSE output stream connected for pid=%d", pid)
+            async for line in response.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                try:
+                    payload = json.loads(line[6:])
+                except json.JSONDecodeError:
+                    continue
 
-                        if "pty" in payload:
-                            data = base64.b64decode(payload["pty"])
-                            callback = handle._on_pty or on_data
-                            result = callback(data)
-                            if inspect.isawaitable(result):
-                                await result
-                        if "end" in payload:
-                            handle._exit_code = payload["end"].get("exit_code")
-                            break
-                        if "error" in payload:
-                            logger.warning("SSE error event for pid=%d: %s", pid, payload["error"])
-                            break
+                if "pty" in payload:
+                    data = base64.b64decode(payload["pty"])
+                    callback = handle._on_pty or on_data
+                    result = callback(data)
+                    if inspect.isawaitable(result):
+                        await result
+                if "end" in payload:
+                    handle._exit_code = payload["end"].get("exit_code")
+                    break
+                if "error" in payload:
+                    logger.warning("SSE error event for pid=%d: %s", pid, payload["error"])
+                    break
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("SSE consumer for pid=%d failed", pid)
+            if handle._disconnecting:
+                logger.debug(
+                    "SSE consumer for pid=%d closed during disconnect", pid, exc_info=True
+                )
+            else:
+                logger.exception("SSE consumer for pid=%d failed", pid)
         finally:
+            handle._response = None
+            handle._client = None
+            if stream_cm is not None:
+                with suppress(Exception):
+                    await stream_cm.__aexit__(None, None, None)
+            elif client is not None:
+                with suppress(Exception):
+                    await client.aclose()
             handle._connected.set()
 
     async def send_pty_input(self, pid: int, data: bytes) -> None:
