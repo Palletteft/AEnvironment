@@ -95,6 +95,11 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 		}
 	}
 
+	// PTY proxy endpoints — stateless, any node can handle any request.
+	if isSandbox && g.handlePtyRoutes(c, path) {
+		return
+	}
+
 	if path == PathHealth {
 		if isSandbox {
 			g.sandboxHealthCheck(c, instanceID)

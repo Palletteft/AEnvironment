@@ -27,6 +27,7 @@ from aenv.core.function_registry import (
     register_reward,
 )
 from aenv.core.models import EnvInstance, EnvStatus
+from aenv.core.pty_protocol import PtyBackend, PtyHandle, PtySize
 from aenv.core.shell_session import ShellResult, ShellSession
 from aenv.core.tool import Tool, get_registry, register_tool
 
@@ -47,4 +48,7 @@ __all__ = [
     "EnvStatus",
     "ShellSession",
     "ShellResult",
+    "PtySize",
+    "PtyBackend",
+    "PtyHandle",
 ]

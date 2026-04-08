@@ -1,5 +1,8 @@
 """
-Shell session support for sandbox-backed environments using native PTY APIs.
+Shell session support for sandbox-backed environments.
+
+Uses the PtyBackend protocol to abstract the underlying PTY implementation,
+supporting both the api-service proxy path and the direct sandbox connection.
 """
 
 import asyncio
@@ -8,9 +11,10 @@ import json
 import re
 import uuid
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 from aenv.core.exceptions import ShellSessionError
+from aenv.core.pty_protocol import PtyBackend, PtyHandle, PtySize
 
 if TYPE_CHECKING:
     from aenv.core.environment import Environment
@@ -72,39 +76,17 @@ class ShellSessionState:
             raise ShellSessionError("Incomplete shell session token") from exc
 
 
-def _load_native_pty_sdk() -> tuple[Any, Any]:
-    try:
-        from sandbox_base import AsyncSandbox
-        from sandbox_base.sandbox.commands.command_handle import PtySize
-    except ImportError as exc:
-        raise ShellSessionError(
-            "Native sandbox PTY support requires agent-sandbox-shopee to be installed"
-        ) from exc
-
-    return AsyncSandbox, PtySize
-
-
-async def connect_native_sandbox(sandbox_id: str) -> Any:
-    AsyncSandbox, _ = _load_native_pty_sdk()
-    try:
-        return await AsyncSandbox.connect(sandbox_id)
-    except Exception as exc:
-        raise ShellSessionError(
-            f"Failed to connect to sandbox '{sandbox_id}' using native PTY SDK: {exc}"
-        ) from exc
-
-
 class ShellSession:
     def __init__(
         self,
         env: "Environment",
         state: ShellSessionState,
-        sandbox: Any,
-        handle: Any,
+        backend: PtyBackend,
+        handle: PtyHandle,
     ):
         self._env = env
         self._state = state
-        self._sandbox = sandbox
+        self._backend = backend
         self._handle = handle
         self._closed = False
         self._buffer = bytearray()
@@ -116,34 +98,28 @@ class ShellSession:
     async def create(
         cls,
         env: "Environment",
+        backend: PtyBackend,
         *,
         user: str,
         cwd: str,
         cols: int,
         rows: int,
     ) -> "ShellSession":
-        AsyncSandbox, PtySize = _load_native_pty_sdk()
-        if env.dummy_instance_ip:
-            raise ShellSessionError(
-                "Native shell sessions are not available in dummy_instance_ip mode"
-            )
         if not env._instance:
             raise ShellSessionError("Environment instance is not available")
 
         sandbox_id = env._instance.id
         buffered_data: list[bytes] = []
         try:
-            sandbox = await AsyncSandbox.connect(sandbox_id)
-            handle = await sandbox.pty.create(
+            handle = await backend.create_pty(
                 PtySize(rows=rows, cols=cols),
-                on_data=buffered_data.append,
+                buffered_data.append,
                 user=user,
-                cwd=cwd or None,
-                envs={},
+                cwd=cwd,
             )
         except Exception as exc:
             raise ShellSessionError(
-                f"Failed to create native shell session in sandbox '{sandbox_id}': {exc}"
+                f"Failed to create shell session in sandbox '{sandbox_id}': {exc}"
             ) from exc
 
         state = ShellSessionState(
@@ -156,7 +132,7 @@ class ShellSession:
             cols=cols,
             rows=rows,
         )
-        session = cls(env, state, sandbox, handle)
+        session = cls(env, state, backend, handle)
         session._bind_handle(handle)
         for chunk in buffered_data:
             await session._on_pty_data(chunk)
@@ -167,20 +143,19 @@ class ShellSession:
         cls,
         env: "Environment",
         state: ShellSessionState,
+        backend: PtyBackend,
     ) -> "ShellSession":
-        _, _ = _load_native_pty_sdk()
         buffered_data: list[bytes] = []
         try:
-            sandbox = await connect_native_sandbox(state.sandbox_id)
-            handle = await sandbox.pty.connect(
-                state.pty_pid, on_data=buffered_data.append
+            handle = await backend.connect_pty(
+                state.pty_pid, buffered_data.append
             )
         except Exception as exc:
             raise ShellSessionError(
-                f"Failed to attach to native shell session '{state.pty_pid}': {exc}"
+                f"Failed to attach to shell session '{state.pty_pid}': {exc}"
             ) from exc
 
-        session = cls(env, state, sandbox, handle)
+        session = cls(env, state, backend, handle)
         session._bind_handle(handle)
         for chunk in buffered_data:
             await session._on_pty_data(chunk)
@@ -219,7 +194,7 @@ class ShellSession:
         command_text += f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
 
         try:
-            await self._sandbox.pty.send_stdin(self.pid, command_text.encode("utf-8"))
+            await self._backend.send_pty_input(self.pid, command_text.encode("utf-8"))
         except Exception as exc:
             raise ShellSessionError(
                 f"Failed to send input to shell session '{self.pid}': {exc}"
@@ -282,17 +257,16 @@ class ShellSession:
             return True
 
         try:
-            await self._sandbox.pty.kill(self.pid)
+            await self._backend.kill_pty(self.pid)
         except Exception as exc:
             raise ShellSessionError(
                 f"Failed to close shell session '{self.pid}': {exc}"
             ) from exc
         finally:
-            if hasattr(self._handle, "disconnect"):
-                try:
-                    await self._handle.disconnect()
-                except Exception:
-                    pass
+            try:
+                await self._handle.disconnect()
+            except Exception:
+                pass
             self._closed = True
 
         return True
@@ -301,9 +275,8 @@ class ShellSession:
         if cols <= 0 or rows <= 0:
             raise ShellSessionError("cols and rows must be positive integers")
 
-        _, PtySize = _load_native_pty_sdk()
         try:
-            await self._sandbox.pty.resize(
+            await self._backend.resize_pty(
                 self.pid,
                 PtySize(rows=rows, cols=cols),
             )
@@ -315,9 +288,10 @@ class ShellSession:
         self._state.cols = cols
         self._state.rows = rows
 
-    def _bind_handle(self, handle: Any) -> None:
+    def _bind_handle(self, handle: PtyHandle) -> None:
         self._handle = handle
-        self._handle._on_pty = self._on_pty_data
+        if hasattr(handle, "_on_pty"):
+            handle._on_pty = self._on_pty_data
 
     async def _on_pty_data(self, data: bytes) -> None:
         self._buffer.extend(data)

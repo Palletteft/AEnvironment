@@ -970,6 +970,13 @@ class Environment:
             )
         return self._extract_text_content(result)
 
+    async def _create_pty_backend(self):
+        """Create a PTY backend that routes through the api-service proxy."""
+        from aenv.core.apiservice_pty_backend import ApiServicePtyBackend
+
+        base_url = self.aenv_data_url.rsplit("/mcp", 1)[0]
+        return ApiServicePtyBackend(base_url, self.proxy_headers, timeout=self.timeout)
+
     async def create_shell_session(
         self,
         *,
@@ -979,8 +986,10 @@ class Environment:
         rows: int = 24,
     ) -> ShellSession:
         await self._ensure_initialized()
+        backend = await self._create_pty_backend()
         return await ShellSession.create(
             self,
+            backend,
             user=user,
             cwd=cwd,
             cols=cols,
@@ -1008,7 +1017,8 @@ class Environment:
             self._owns_instance = False
             await self._ensure_initialized()
 
-        return await ShellSession.attach(self, state)
+        backend = await self._create_pty_backend()
+        return await ShellSession.attach(self, state, backend)
 
     async def _ensure_initialized(self):
         """Ensure environment is initialized, with proper async locking."""

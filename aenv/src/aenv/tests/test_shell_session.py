@@ -7,39 +7,55 @@
 #     http://www.apache.org/licenses/LICENSE-2.0
 
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import AsyncMock
 
 import pytest
 
 from aenv.core.environment import Environment
 from aenv.core.exceptions import ShellSessionError
+from aenv.core.pty_protocol import PtySize
 from aenv.core.shell_session import ShellSession, ShellSessionState
 
 
-class FakeHandle:
+class FakePtyHandle:
     def __init__(self, pid: int = 123):
         self.pid = pid
-        self.exit_code = None
+        self.exit_code: Optional[int] = None
         self._on_pty = None
         self.disconnect = AsyncMock()
 
 
-class FakePty:
-    def __init__(self, handle: FakeHandle):
-        self.handle = handle
-        self.sent_inputs = []
-        self.resize = AsyncMock()
-        self.kill = AsyncMock(return_value=True)
-        self.create = AsyncMock(return_value=handle)
-        self.connect = AsyncMock(return_value=handle)
+class FakePtyBackend:
+    """Implements PtyBackend protocol for testing."""
 
-    async def send_stdin(self, pid, data):
+    def __init__(self, handle: FakePtyHandle):
+        self.handle = handle
+        self.sent_inputs: list[tuple[int, bytes]] = []
+        self.resize_calls: list[tuple[int, PtySize]] = []
+        self.kill_calls: list[int] = []
+        self.create_calls: list[dict] = []
+        self.connect_calls: list[dict] = []
+
+    async def create_pty(self, size, on_data, *, user="", cwd="", envs=None):
+        self.create_calls.append(
+            {"size": size, "on_data": on_data, "user": user, "cwd": cwd}
+        )
+        return self.handle
+
+    async def connect_pty(self, pid, on_data):
+        self.connect_calls.append({"pid": pid, "on_data": on_data})
+        return self.handle
+
+    async def send_pty_input(self, pid, data):
         self.sent_inputs.append((pid, data))
 
+    async def resize_pty(self, pid, size):
+        self.resize_calls.append((pid, size))
 
-class FakeSandbox:
-    def __init__(self, handle: FakeHandle):
-        self.pty = FakePty(handle)
+    async def kill_pty(self, pid):
+        self.kill_calls.append(pid)
+        return True
 
 
 class TestShellSessionState:
@@ -68,8 +84,8 @@ class TestShellSession:
     @pytest.mark.asyncio
     async def test_send_and_wait(self):
         env = object()
-        handle = FakeHandle()
-        sandbox = FakeSandbox(handle)
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
         state = ShellSessionState(
             env_name="demo@1.0.0",
             instance_id="sbx-1",
@@ -80,7 +96,7 @@ class TestShellSession:
             cols=80,
             rows=24,
         )
-        session = ShellSession(env, state, sandbox, handle)
+        session = ShellSession(env, state, backend, handle)
         session._bind_handle(handle)
 
         await session.send("pwd")
@@ -95,12 +111,13 @@ class TestShellSession:
         assert result.exit_code == 0
         assert "/tmp/demo" in result.stdout
         assert session._pending_marker is None
-        assert sandbox.pty.sent_inputs[0][0] == handle.pid
-        assert b"printf '\\n__AENV_SHELL_MARKER__:" in sandbox.pty.sent_inputs[0][1]
+        assert backend.sent_inputs[0][0] == handle.pid
+        assert b"printf '\\n__AENV_SHELL_MARKER__:" in backend.sent_inputs[0][1]
 
     @pytest.mark.asyncio
     async def test_wait_without_pending_command(self):
-        handle = FakeHandle()
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
         session = ShellSession(
             object(),
             ShellSessionState(
@@ -113,7 +130,7 @@ class TestShellSession:
                 cols=80,
                 rows=24,
             ),
-            FakeSandbox(handle),
+            backend,
             handle,
         )
 
@@ -121,9 +138,9 @@ class TestShellSession:
             await session.wait(timeout=0.1)
 
     @pytest.mark.asyncio
-    async def test_resize_and_close(self, monkeypatch):
-        handle = FakeHandle()
-        sandbox = FakeSandbox(handle)
+    async def test_resize_and_close(self):
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
         session = ShellSession(
             object(),
             ShellSessionState(
@@ -136,30 +153,20 @@ class TestShellSession:
                 cols=80,
                 rows=24,
             ),
-            sandbox,
+            backend,
             handle,
         )
         session._bind_handle(handle)
 
-        class FakePtySize:
-            def __init__(self, rows, cols):
-                self.rows = rows
-                self.cols = cols
-
-        monkeypatch.setattr(
-            "aenv.core.shell_session._load_native_pty_sdk",
-            lambda: (object(), FakePtySize),
-        )
-
         await session.resize(120, 40)
-        sandbox.pty.resize.assert_awaited_once()
-        args = sandbox.pty.resize.await_args.args
-        assert args[0] == handle.pid
-        assert args[1].cols == 120
-        assert args[1].rows == 40
+        assert len(backend.resize_calls) == 1
+        pid, size = backend.resize_calls[0]
+        assert pid == handle.pid
+        assert size.cols == 120
+        assert size.rows == 40
 
         assert await session.close() is True
-        sandbox.pty.kill.assert_awaited_once_with(handle.pid)
+        assert backend.kill_calls == [handle.pid]
         handle.disconnect.assert_awaited_once()
 
 
@@ -186,6 +193,9 @@ class TestEnvironmentShellAttach:
 
         attach_mock = AsyncMock(return_value=expected)
         monkeypatch.setattr(ShellSession, "attach", attach_mock)
+
+        fake_backend = FakePtyBackend(FakePtyHandle())
+        env._create_pty_backend = AsyncMock(return_value=fake_backend)
 
         session = await env.attach_shell_session(token)
 
