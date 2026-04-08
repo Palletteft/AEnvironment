@@ -2,13 +2,13 @@
   "version": "0.1.52",
   "source": "pypi",
   "build_version": "0.1.52",
-  "build_commit": "0cfb2a2",
-  "build_date": "2026-04-08T16:47:52.545387",
+  "build_commit": "6e2ee4d",
+  "build_date": "2026-04-08T16:50:41.497928",
   "build_branch": "main",
   "python_version": "3.13.5",
   "build_host": "C02FRP47MD6M",
-  "git_commit": "0cfb2a2",
+  "git_commit": "6e2ee4d",
   "git_branch": "main",
-  "git_date": "2026-04-08 16:45:22 +0800",
+  "git_date": "2026-04-08 16:49:00 +0800",
   "dirty": true
 }
