@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"api-service/constants"
 	log "api-service/logger"
@@ -19,8 +21,152 @@ const (
 	PathPtyPrefix = "/pty"
 )
 
-// handlePtyRoutes dispatches PTY requests to the appropriate handler.
-// Returns true if the request was handled.
+// ---------------------------------------------------------------------------
+// Broadcaster: fans out PTY output from one gRPC source to N SSE subscribers
+// ---------------------------------------------------------------------------
+
+type ptyOutputEvent struct {
+	eventType string // "pty", "stderr", "end", "error"
+	data      string
+	exitCode  int32
+}
+
+type ptyBroadcaster struct {
+	mu     sync.Mutex
+	subs   map[int64]chan ptyOutputEvent // nil after shutdown
+	nextID int64
+	cancel context.CancelFunc
+}
+
+func newPtyBroadcaster(cancel context.CancelFunc) *ptyBroadcaster {
+	return &ptyBroadcaster{
+		subs:   make(map[int64]chan ptyOutputEvent),
+		cancel: cancel,
+	}
+}
+
+func (b *ptyBroadcaster) subscribe() (int64, <-chan ptyOutputEvent, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.subs == nil {
+		return 0, nil, false
+	}
+	id := b.nextID
+	b.nextID++
+	ch := make(chan ptyOutputEvent, 4096)
+	b.subs[id] = ch
+	return id, ch, true
+}
+
+func (b *ptyBroadcaster) unsubscribe(id int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.subs != nil {
+		delete(b.subs, id)
+	}
+}
+
+func (b *ptyBroadcaster) broadcast(evt ptyOutputEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, ch := range b.subs {
+		select {
+		case ch <- evt:
+		default:
+		}
+	}
+}
+
+func (b *ptyBroadcaster) shutdown() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, ch := range b.subs {
+		close(ch)
+	}
+	b.subs = nil
+}
+
+// ---------------------------------------------------------------------------
+// Pump goroutine: one per PTY, reads gRPC streams, broadcasts to subscribers
+// ---------------------------------------------------------------------------
+
+func (g *MCPGateway) ptyOutputPump(
+	ctx context.Context,
+	sb sandbox.Sandbox,
+	pid uint32,
+	startHandle *sandbox.CommandHandle,
+	b *ptyBroadcaster,
+	key string,
+) {
+	defer b.shutdown()
+	defer g.ptyBroadcasters.Delete(key)
+
+	onStdout := func(stdout string) {
+		b.broadcast(ptyOutputEvent{eventType: "pty", data: stdout})
+	}
+	onStderr := func(stderr string) {
+		b.broadcast(ptyOutputEvent{eventType: "stderr", data: stderr})
+	}
+
+	// Phase 1: drain the Start stream returned by CreatePty.
+	// Because we used context.Background() for CreatePty, this stream stays
+	// alive for the full SDK timeout (~30 s) rather than dying when the HTTP
+	// handler returns.
+	result, err := startHandle.Wait(onStdout, onStderr)
+	if err == nil {
+		if result != nil {
+			b.broadcast(ptyOutputEvent{eventType: "end", exitCode: result.ExitCode})
+		}
+		return
+	}
+	if !isSandboxSDKStreamTimeout(err) {
+		log.Warnf("[pty-proxy] pid=%d Start stream error: %v", pid, err)
+		b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
+		return
+	}
+	log.Debugf("[pty-proxy] pid=%d Start stream timed out, switching to ConnectToProcess", pid)
+
+	// Phase 2: transparent reconnection via ConnectToProcess.
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
+		if err != nil {
+			if isSandboxSDKStreamTimeout(err) {
+				log.Debugf("[pty-proxy] pid=%d connect timeout, reconnecting", pid)
+				continue
+			}
+			log.Warnf("[pty-proxy] pid=%d ConnectToProcess error: %v", pid, err)
+			b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
+			return
+		}
+
+		result, err := handle.Wait(onStdout, onStderr)
+		if err != nil {
+			if isSandboxSDKStreamTimeout(err) {
+				log.Debugf("[pty-proxy] pid=%d stream timeout, reconnecting", pid)
+				continue
+			}
+			log.Warnf("[pty-proxy] pid=%d Wait error: %v", pid, err)
+			b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
+			return
+		}
+
+		if result != nil {
+			b.broadcast(ptyOutputEvent{eventType: "end", exitCode: result.ExitCode})
+		}
+		return
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Route dispatcher
+// ---------------------------------------------------------------------------
+
 func (g *MCPGateway) handlePtyRoutes(c *gin.Context, path string) bool {
 	if !strings.HasPrefix(path, PathPtyPrefix) {
 		return false
@@ -79,6 +225,10 @@ func parsePtyPid(c *gin.Context) (uint32, bool) {
 	return uint32(pid), true
 }
 
+// ---------------------------------------------------------------------------
+// Create PTY
+// ---------------------------------------------------------------------------
+
 type ptyCreateRequest struct {
 	Cols uint32 `json:"cols" binding:"required"`
 	Rows uint32 `json:"rows" binding:"required"`
@@ -105,8 +255,11 @@ func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
 		req.Rows = 24
 	}
 
+	// Use a detached context so the Start gRPC stream outlives this HTTP
+	// handler. c.Request.Context() is cancelled when the handler returns,
+	// which would immediately kill the stream and lose all PTY output.
 	handle, err := sb.Commands().CreatePty(
-		c.Request.Context(),
+		context.Background(),
 		sandbox.PtySize{Rows: req.Rows, Cols: req.Cols},
 		sandbox.CommandCreatePtyOpts{User: req.User, Cwd: req.Cwd},
 	)
@@ -117,22 +270,27 @@ func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
 	}
 
 	pid := handle.PID
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	key := fmt.Sprintf("%s:%d", instanceID, pid)
 
-	// Drain the Start stream in the background to prevent backpressure.
-	// The envd writes PTY output to ALL connected gRPC streams sequentially;
-	// if this stream is never read, flow control blocks the write loop and
-	// starves any ConnectToProcess streams opened by handlePtyOutput.
-	go func() {
-		_, _ = handle.Wait(nil, nil)
-	}()
+	pumpCtx, pumpCancel := context.WithCancel(context.Background())
+	broadcaster := newPtyBroadcaster(pumpCancel)
+	g.ptyBroadcasters.Store(key, broadcaster)
 
-	log.Infof("[pty-proxy] created pty pid=%d for instance=%s", pid, c.GetHeader(constants.HeaderEnvInstanceID))
+	go g.ptyOutputPump(pumpCtx, sb, pid, handle, broadcaster, key)
+
+	log.Infof("[pty-proxy] created pty pid=%d for instance=%s", pid, instanceID)
 	c.JSON(http.StatusOK, gin.H{"pid": pid})
 }
 
+// ---------------------------------------------------------------------------
+// PTY Output (SSE stream)
+// ---------------------------------------------------------------------------
+
 func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
-	sb := g.getSandboxForPty(c)
-	if sb == nil {
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	if instanceID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing " + constants.HeaderEnvInstanceID + " header"})
 		return
 	}
 
@@ -141,6 +299,64 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 		return
 	}
 
+	key := fmt.Sprintf("%s:%d", instanceID, pid)
+
+	// Happy path: broadcaster exists (PTY was created on this api-service node).
+	if val, loaded := g.ptyBroadcasters.Load(key); loaded {
+		broadcaster := val.(*ptyBroadcaster)
+		subID, ch, active := broadcaster.subscribe()
+		if active {
+			defer broadcaster.unsubscribe(subID)
+			g.streamPtyEventsSSE(c, ch)
+			return
+		}
+	}
+
+	// Fallback: PTY was created on another node, or pump already stopped.
+	sb := g.sandboxRegistry.GetSandbox(instanceID)
+	if sb == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox instance not found: " + instanceID})
+		return
+	}
+	g.handlePtyOutputDirect(c, sb, pid)
+}
+
+func (g *MCPGateway) streamPtyEventsSSE(c *gin.Context, ch <-chan ptyOutputEvent) {
+	c.Header(HeaderContentType, ContentTypeSSE)
+	c.Header(HeaderCacheControl, "no-cache")
+	c.Header(HeaderConnection, "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	c.Header("Access-Control-Allow-Origin", "*")
+
+	flusher, hasFlusher := c.Writer.(http.Flusher)
+	if hasFlusher {
+		flusher.Flush()
+	}
+
+	ctx := c.Request.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case evt, ok := <-ch:
+			if !ok {
+				return
+			}
+			writePtySSEEvent(c.Writer, evt)
+			if hasFlusher {
+				flusher.Flush()
+			}
+			if evt.eventType == "end" || evt.eventType == "error" {
+				return
+			}
+		}
+	}
+}
+
+// handlePtyOutputDirect is the fallback for distributed deployments where the
+// PTY was created on a different api-service node. It uses ConnectToProcess
+// directly with a reconnection loop.
+func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, pid uint32) {
 	c.Header(HeaderContentType, ContentTypeSSE)
 	c.Header(HeaderCacheControl, "no-cache")
 	c.Header(HeaderConnection, "keep-alive")
@@ -168,10 +384,6 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-
-	// The sandbox SDK enforces a hard 30-second timeout on every gRPC stream
-	// (spire.SecureHTTPTimeout). For long-lived PTY sessions we transparently
-	// reconnect to the same process so the client-side SSE stream stays open.
 	for {
 		select {
 		case <-ctx.Done():
@@ -182,10 +394,8 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
 			if isSandboxSDKStreamTimeout(err) {
-				log.Debugf("[pty-proxy] pid=%d connect timeout (SDK 30s limit), reconnecting", pid)
 				continue
 			}
-			log.Errorf("[pty-proxy] ConnectToProcess pid=%d failed: %v", pid, err)
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
 			if hasFlusher {
 				flusher.Flush()
@@ -196,10 +406,8 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
 			if isSandboxSDKStreamTimeout(err) {
-				log.Debugf("[pty-proxy] pid=%d stream timeout (SDK 30s limit), reconnecting", pid)
 				continue
 			}
-			log.Warnf("[pty-proxy] pid=%d Wait error: %v", pid, err)
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
 			if hasFlusher {
 				flusher.Flush()
@@ -217,6 +425,21 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 	}
 }
 
+func writePtySSEEvent(w http.ResponseWriter, evt ptyOutputEvent) {
+	switch evt.eventType {
+	case "pty":
+		encoded := base64.StdEncoding.EncodeToString([]byte(evt.data))
+		_, _ = fmt.Fprintf(w, "data: {\"pty\":\"%s\"}\n\n", encoded)
+	case "stderr":
+		encoded := base64.StdEncoding.EncodeToString([]byte(evt.data))
+		_, _ = fmt.Fprintf(w, "data: {\"stderr\":\"%s\"}\n\n", encoded)
+	case "end":
+		_, _ = fmt.Fprintf(w, "data: {\"end\":{\"exit_code\":%d}}\n\n", evt.exitCode)
+	case "error":
+		_, _ = fmt.Fprintf(w, "data: {\"error\":\"%s\"}\n\n", evt.data)
+	}
+}
+
 // isSandboxSDKStreamTimeout detects the sandbox SDK's internal 30-second
 // stream timeout (spire.SecureHTTPTimeout applied via connectHTTPClient).
 // The underlying *api.TimeoutException is in an internal package so we
@@ -229,6 +452,10 @@ func isSandboxSDKStreamTimeout(err error) bool {
 	return strings.Contains(msg, "context deadline exceeded") &&
 		strings.Contains(msg, "exceeding 'Timeout'")
 }
+
+// ---------------------------------------------------------------------------
+// PTY Input / Resize / Kill
+// ---------------------------------------------------------------------------
 
 type ptyInputRequest struct {
 	Data string `json:"data" binding:"required"`
@@ -313,6 +540,13 @@ func (g *MCPGateway) handlePtyKill(c *gin.Context) {
 		log.Errorf("[pty-proxy] Kill pid=%d failed: %v", pid, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to kill pty: " + err.Error()})
 		return
+	}
+
+	// Signal the background pump goroutine to stop.
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	key := fmt.Sprintf("%s:%d", instanceID, pid)
+	if val, ok := g.ptyBroadcasters.Load(key); ok {
+		val.(*ptyBroadcaster).cancel()
 	}
 
 	c.JSON(http.StatusOK, gin.H{"killed": killed})
