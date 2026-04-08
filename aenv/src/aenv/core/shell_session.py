@@ -193,15 +193,17 @@ class ShellSession:
         command_text = text if text.endswith("\n") else f"{text}\n"
         command_text += f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
 
+        self._pending_marker = marker
+        self._pending_start_offset = len(self._buffer)
+
         try:
             await self._backend.send_pty_input(self.pid, command_text.encode("utf-8"))
         except Exception as exc:
+            self._pending_marker = None
+            self._pending_start_offset = None
             raise ShellSessionError(
                 f"Failed to send input to shell session '{self.pid}': {exc}"
             ) from exc
-
-        self._pending_marker = marker
-        self._pending_start_offset = len(self._buffer)
 
     async def wait(self, timeout: Optional[float] = None) -> ShellResult:
         if self._closed:

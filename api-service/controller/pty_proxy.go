@@ -118,6 +118,14 @@ func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
 
 	pid := handle.PID
 
+	// Drain the Start stream in the background to prevent backpressure.
+	// The envd writes PTY output to ALL connected gRPC streams sequentially;
+	// if this stream is never read, flow control blocks the write loop and
+	// starves any ConnectToProcess streams opened by handlePtyOutput.
+	go func() {
+		_, _ = handle.Wait(nil, nil)
+	}()
+
 	log.Infof("[pty-proxy] created pty pid=%d for instance=%s", pid, c.GetHeader(constants.HeaderEnvInstanceID))
 	c.JSON(http.StatusOK, gin.H{"pid": pid})
 }
