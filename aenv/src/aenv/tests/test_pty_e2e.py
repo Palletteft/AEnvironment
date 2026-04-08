@@ -35,7 +35,7 @@ from aenv import Environment
 # Configuration
 # ---------------------------------------------------------------------------
 
-ENV_NAME = os.getenv("ENV_NAME", "aborrusockan-mcp-server-0492")
+ENV_NAME = os.getenv("ENV_NAME", "endless-terminals-003d339f")
 ENV_INSTANCE_ID: Optional[str] = os.getenv("ENV_INSTANCE_ID") or None
 ENV_DATASOURCE = os.getenv("ENV_DATASOURCE", "")
 CMD_TIMEOUT = float(os.getenv("PTY_TEST_TIMEOUT", "30"))

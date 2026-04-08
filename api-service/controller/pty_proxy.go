@@ -133,13 +133,6 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 		return
 	}
 
-	handle, err := sb.Commands().ConnectToProcess(c.Request.Context(), pid)
-	if err != nil {
-		log.Errorf("[pty-proxy] ConnectToProcess pid=%d failed: %v", pid, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to connect to pty: " + err.Error()})
-		return
-	}
-
 	c.Header(HeaderContentType, ContentTypeSSE)
 	c.Header(HeaderCacheControl, "no-cache")
 	c.Header(HeaderConnection, "keep-alive")
@@ -147,32 +140,86 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 	c.Header("Access-Control-Allow-Origin", "*")
 
 	flusher, hasFlusher := c.Writer.(http.Flusher)
-
-	result, err := handle.Wait(
-		func(stdout string) {
-			encoded := base64.StdEncoding.EncodeToString([]byte(stdout))
-			_, _ = fmt.Fprintf(c.Writer, "data: {\"pty\":\"%s\"}\n\n", encoded)
-			if hasFlusher {
-				flusher.Flush()
-			}
-		},
-		func(stderr string) {
-			encoded := base64.StdEncoding.EncodeToString([]byte(stderr))
-			_, _ = fmt.Fprintf(c.Writer, "data: {\"stderr\":\"%s\"}\n\n", encoded)
-			if hasFlusher {
-				flusher.Flush()
-			}
-		},
-	)
-
-	if err != nil {
-		_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
-	} else if result != nil {
-		_, _ = fmt.Fprintf(c.Writer, "data: {\"end\":{\"exit_code\":%d}}\n\n", result.ExitCode)
-	}
 	if hasFlusher {
 		flusher.Flush()
 	}
+
+	onStdout := func(stdout string) {
+		encoded := base64.StdEncoding.EncodeToString([]byte(stdout))
+		_, _ = fmt.Fprintf(c.Writer, "data: {\"pty\":\"%s\"}\n\n", encoded)
+		if hasFlusher {
+			flusher.Flush()
+		}
+	}
+	onStderr := func(stderr string) {
+		encoded := base64.StdEncoding.EncodeToString([]byte(stderr))
+		_, _ = fmt.Fprintf(c.Writer, "data: {\"stderr\":\"%s\"}\n\n", encoded)
+		if hasFlusher {
+			flusher.Flush()
+		}
+	}
+
+	ctx := c.Request.Context()
+
+	// The sandbox SDK enforces a hard 30-second timeout on every gRPC stream
+	// (spire.SecureHTTPTimeout). For long-lived PTY sessions we transparently
+	// reconnect to the same process so the client-side SSE stream stays open.
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
+		if err != nil {
+			if isSandboxSDKStreamTimeout(err) {
+				log.Debugf("[pty-proxy] pid=%d connect timeout (SDK 30s limit), reconnecting", pid)
+				continue
+			}
+			log.Errorf("[pty-proxy] ConnectToProcess pid=%d failed: %v", pid, err)
+			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
+			if hasFlusher {
+				flusher.Flush()
+			}
+			return
+		}
+
+		result, err := handle.Wait(onStdout, onStderr)
+		if err != nil {
+			if isSandboxSDKStreamTimeout(err) {
+				log.Debugf("[pty-proxy] pid=%d stream timeout (SDK 30s limit), reconnecting", pid)
+				continue
+			}
+			log.Warnf("[pty-proxy] pid=%d Wait error: %v", pid, err)
+			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
+			if hasFlusher {
+				flusher.Flush()
+			}
+			return
+		}
+
+		if result != nil {
+			_, _ = fmt.Fprintf(c.Writer, "data: {\"end\":{\"exit_code\":%d}}\n\n", result.ExitCode)
+		}
+		if hasFlusher {
+			flusher.Flush()
+		}
+		return
+	}
+}
+
+// isSandboxSDKStreamTimeout detects the sandbox SDK's internal 30-second
+// stream timeout (spire.SecureHTTPTimeout applied via connectHTTPClient).
+// The underlying *api.TimeoutException is in an internal package so we
+// match on the error message instead.
+func isSandboxSDKStreamTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "context deadline exceeded") &&
+		strings.Contains(msg, "exceeding 'Timeout'")
 }
 
 type ptyInputRequest struct {
