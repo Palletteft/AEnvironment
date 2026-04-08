@@ -683,7 +683,11 @@ func parsePageSize(c *gin.Context) int {
 // ListEnvTags 返回当前所有环境的去重标签列表
 // GET /env/tags
 func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
-	if tagLister, ok := ctrl.storage.(distinctTagLister); ok {
+	withCount := c.Query("withCount") == "true"
+
+	tagCounts := make(map[string]int)
+
+	if tagLister, ok := ctrl.storage.(distinctTagLister); ok && !withCount {
 		tags, err := tagLister.ListDistinctTags(c.Request.Context())
 		if err != nil {
 			models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
@@ -693,8 +697,6 @@ func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
 		return
 	}
 
-	tagSet := make(map[string]struct{})
-
 	err := ctrl.storage.ListAllChunked(c.Request.Context(), nil, 1000, func(envs []*models.Env) error {
 		for _, env := range envs {
 			for _, tag := range env.Tags {
@@ -702,7 +704,7 @@ func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
 				if tag == "" {
 					continue
 				}
-				tagSet[tag] = struct{}{}
+				tagCounts[tag]++
 			}
 		}
 		return nil
@@ -712,8 +714,27 @@ func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
 		return
 	}
 
-	tags := make([]string, 0, len(tagSet))
-	for tag := range tagSet {
+	if withCount {
+		type TagCount struct {
+			Tag   string `json:"tag"`
+			Count int    `json:"count"`
+		}
+		result := make([]TagCount, 0, len(tagCounts))
+		for tag, count := range tagCounts {
+			result = append(result, TagCount{Tag: tag, Count: count})
+		}
+		sort.Slice(result, func(i, j int) bool {
+			if result[i].Count != result[j].Count {
+				return result[i].Count > result[j].Count
+			}
+			return result[i].Tag < result[j].Tag
+		})
+		models.JSONSuccess(c, result)
+		return
+	}
+
+	tags := make([]string, 0, len(tagCounts))
+	for tag := range tagCounts {
 		tags = append(tags, tag)
 	}
 	sort.Strings(tags)
