@@ -117,12 +117,6 @@ func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
 	}
 
 	pid := handle.PID
-	// Drain the stream in background to prevent resource leak.
-	// The process lives on the sandbox; the client will use ConnectToProcess
-	// via GET /pty/{pid}/output to establish its own output stream.
-	go func() {
-		_, _ = handle.Wait(nil, nil)
-	}()
 
 	log.Infof("[pty-proxy] created pty pid=%d for instance=%s", pid, c.GetHeader(constants.HeaderEnvInstanceID))
 	c.JSON(http.StatusOK, gin.H{"pid": pid})
@@ -149,6 +143,7 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 	c.Header(HeaderContentType, ContentTypeSSE)
 	c.Header(HeaderCacheControl, "no-cache")
 	c.Header(HeaderConnection, "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
 	c.Header("Access-Control-Allow-Origin", "*")
 
 	flusher, hasFlusher := c.Writer.(http.Flusher)

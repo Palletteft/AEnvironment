@@ -41,10 +41,13 @@ ENV_DATASOURCE = os.getenv("ENV_DATASOURCE", "")
 CMD_TIMEOUT = float(os.getenv("PTY_TEST_TIMEOUT", "30"))
 
 _E2E_ENABLED = os.getenv("PTY_E2E", "1") == "1"
-pytestmark = pytest.mark.skipif(
-    not _E2E_ENABLED,
-    reason="PTY E2E tests require a live environment. Set PTY_E2E=1 to enable.",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not _E2E_ENABLED,
+        reason="PTY E2E tests require a live environment. Set PTY_E2E=1 to enable.",
+    ),
+    pytest.mark.asyncio(loop_scope="module"),
+]
 
 
 def _log(msg: str) -> None:
@@ -325,7 +328,7 @@ async def _run_all() -> None:
 # pytest fixture & test functions
 # ---------------------------------------------------------------------------
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def aenv_env():
     env = _make_env()
     await env.initialize()
@@ -333,52 +336,42 @@ async def aenv_env():
     await env.release()
 
 
-@pytest.mark.asyncio
 async def test_pty_create_and_echo(aenv_env: Environment) -> None:
     await _scenario_create_and_echo(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_multiple_commands(aenv_env: Environment) -> None:
     await _scenario_multiple_commands(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_nonzero_exit(aenv_env: Environment) -> None:
     await _scenario_nonzero_exit_code(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_large_output(aenv_env: Environment) -> None:
     await _scenario_large_output(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_resize(aenv_env: Environment) -> None:
     await _scenario_resize(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_token_attach(aenv_env: Environment) -> None:
     await _scenario_token_attach(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_custom_cwd(aenv_env: Environment) -> None:
     await _scenario_custom_cwd(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_env_variable(aenv_env: Environment) -> None:
     await _scenario_env_variable(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_multiline_output(aenv_env: Environment) -> None:
     await _scenario_multiline_output(aenv_env)
 
 
-@pytest.mark.asyncio
 async def test_pty_multiple_sessions(aenv_env: Environment) -> None:
     await _scenario_multiple_sessions(aenv_env)
 
