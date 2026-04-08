@@ -24,6 +24,7 @@ class ApiServicePtyHandle:
         self._pid = pid
         self._exit_code: Optional[int] = None
         self._sse_task: Optional[asyncio.Task] = None
+        self._on_pty: Optional[Callable[[bytes], None]] = None
 
     @property
     def pid(self) -> int:
@@ -116,7 +117,8 @@ class ApiServicePtyBackend:
 
                         if "pty" in payload:
                             data = base64.b64decode(payload["pty"])
-                            result = on_data(data)
+                            callback = handle._on_pty or on_data
+                            result = callback(data)
                             if inspect.isawaitable(result):
                                 await result
                         if "end" in payload:
