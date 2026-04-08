@@ -31,7 +31,7 @@ from aenv.core.pty_protocol import PtyBackend, PtyHandle, PtySize
 from aenv.core.shell_session import ShellResult, ShellSession
 from aenv.core.tool import Tool, get_registry, register_tool
 
-__version__ = "0.1.48"
+__version__ = "0.1.49"
 __all__ = [
     "Tool",
     "register_tool",
