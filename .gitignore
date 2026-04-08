@@ -135,3 +135,6 @@ envhub/envhub
 envhub/log/info.log
 api-service/aenv_api_service
 envhub/log/info.log
+envhub/log/error.log
+envhub/log/error.log
+envhub/log/app.log/info.log
