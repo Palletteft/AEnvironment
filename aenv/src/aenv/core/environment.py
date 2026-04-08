@@ -34,9 +34,10 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from aenv.client.scheduler_client import AEnvSchedulerClient
-from aenv.core.exceptions import EnvironmentError, ToolError
+from aenv.core.exceptions import EnvironmentError, ShellSessionError, ToolError
 from aenv.core.logging import getLogger
 from aenv.core.models import EnvInstance, EnvStatus
+from aenv.core.shell_session import ShellSession, ShellSessionState
 from aenv.core.tool import Tool
 
 logger = getLogger("aenv.environment", "colored")
@@ -158,6 +159,7 @@ class Environment:
         self.env_name = env_name
         self.datasource = datasource
         self.instance_id = instance_id
+        self._owns_instance = instance_id is None
         self.environment_variables = environment_variables or {}
         self.arguments = arguments or []
         self.dummy_instance_ip = os.getenv("DUMMY_INSTANCE_IP")
@@ -297,7 +299,7 @@ class Environment:
                 self._mcp_client = None
 
         if self._client:
-            if self._instance and not self.dummy_instance_ip:
+            if self._instance and not self.dummy_instance_ip and self._owns_instance:
                 try:
                     logger.debug(
                         f"{self._log_prefix()} Deleting environment instance: {self._instance.id}"
@@ -947,6 +949,76 @@ class Environment:
             "created_at": self._instance.created_at,
             "updated_at": self._instance.updated_at,
         }
+
+    async def _run_sandbox_command(
+        self,
+        command: str,
+        cwd: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> str:
+        if not command:
+            raise ShellSessionError("command is required")
+
+        args: Dict[str, Any] = {"command": command}
+        if cwd:
+            args["cwd"] = cwd
+
+        result = await self.call_tool("sandbox_execute_command", args, timeout=timeout)
+        if result.is_error:
+            raise ShellSessionError(
+                f"sandbox_execute_command failed: {result.content}"
+            )
+        return self._extract_text_content(result)
+
+    async def _create_pty_backend(self):
+        """Create a PTY backend that routes through the api-service proxy."""
+        from aenv.core.apiservice_pty_backend import ApiServicePtyBackend
+
+        base_url = self.aenv_data_url.rsplit("/mcp", 1)[0]
+        return ApiServicePtyBackend(base_url, self.proxy_headers, timeout=self.timeout)
+
+    async def create_shell_session(
+        self,
+        *,
+        user: str = "user",
+        cwd: str = "",
+        cols: int = 80,
+        rows: int = 24,
+    ) -> ShellSession:
+        await self._ensure_initialized()
+        backend = await self._create_pty_backend()
+        return await ShellSession.create(
+            self,
+            backend,
+            user=user,
+            cwd=cwd,
+            cols=cols,
+            rows=rows,
+        )
+
+    async def attach_shell_session(self, token: str) -> ShellSession:
+        state = ShellSessionState.from_token(token)
+        if state.env_name != self.env_name:
+            raise ShellSessionError(
+                f"Shell session token belongs to environment '{state.env_name}', not '{self.env_name}'"
+            )
+
+        if self._initialized:
+            if not self._instance or self._instance.id != state.instance_id:
+                raise ShellSessionError(
+                    "Environment is initialized with a different instance"
+                )
+        else:
+            if self.instance_id and self.instance_id != state.instance_id:
+                raise ShellSessionError(
+                    "Environment was configured with a different instance_id"
+                )
+            self.instance_id = state.instance_id
+            self._owns_instance = False
+            await self._ensure_initialized()
+
+        backend = await self._create_pty_backend()
+        return await ShellSession.attach(self, state, backend)
 
     async def _ensure_initialized(self):
         """Ensure environment is initialized, with proper async locking."""

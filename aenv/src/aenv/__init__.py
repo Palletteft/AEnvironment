@@ -20,16 +20,18 @@ containerized environment with MCP protocol support.
 """
 
 from aenv.core.environment import Environment
-from aenv.core.exceptions import AEnvError, EnvironmentError, ToolError
+from aenv.core.exceptions import AEnvError, EnvironmentError, ShellSessionError, ToolError
 from aenv.core.function_registry import (
     register_function,
     register_health,
     register_reward,
 )
 from aenv.core.models import EnvInstance, EnvStatus
+from aenv.core.pty_protocol import PtyBackend, PtyHandle, PtySize
+from aenv.core.shell_session import ShellResult, ShellSession
 from aenv.core.tool import Tool, get_registry, register_tool
 
-__version__ = "0.1.45"
+__version__ = "0.1.53"
 __all__ = [
     "Tool",
     "register_tool",
@@ -40,7 +42,13 @@ __all__ = [
     "Environment",
     "AEnvError",
     "ToolError",
+    "ShellSessionError",
     "EnvironmentError",
     "EnvInstance",
     "EnvStatus",
+    "ShellSession",
+    "ShellResult",
+    "PtySize",
+    "PtyBackend",
+    "PtyHandle",
 ]

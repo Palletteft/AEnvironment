@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -53,6 +54,7 @@ const (
 type MCPGateway struct {
 	router          *gin.RouterGroup
 	sandboxRegistry *service.SandboxRegistry
+	ptyBroadcasters sync.Map // "instanceID:pid" -> *ptyBroadcaster
 }
 
 // NewMCPGateway creates a new MCP gateway instance.
@@ -93,6 +95,11 @@ func (g *MCPGateway) innerRouter(c *gin.Context) {
 				}
 			}
 		}
+	}
+
+	// PTY proxy endpoints — stateless, any node can handle any request.
+	if isSandbox && g.handlePtyRoutes(c, path) {
+		return
 	}
 
 	if path == PathHealth {

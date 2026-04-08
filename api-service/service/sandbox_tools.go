@@ -372,6 +372,15 @@ func (r *SandboxRegistry) GetTemplate(sandboxID string) string {
 	return ""
 }
 
+// GetSandbox returns the sandbox instance for the given ID, or nil if not found.
+// It supports lazy loading from the shared SandboxStore.
+func (r *SandboxRegistry) GetSandbox(sandboxID string) sandbox.Sandbox {
+	if entry := r.getEntry(sandboxID); entry != nil {
+		return entry.sandbox
+	}
+	return nil
+}
+
 func (r *SandboxRegistry) GetRouteContext(sandboxID string) *SandboxRouteContext {
 	if entry := r.getEntry(sandboxID); entry != nil {
 		return &SandboxRouteContext{
