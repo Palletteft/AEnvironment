@@ -273,6 +273,22 @@ class ShellSession:
 
         return True
 
+    async def detach(self) -> bool:
+        """Disconnect the local PTY stream without killing the remote shell."""
+        if self._closed:
+            return True
+
+        try:
+            await self._handle.disconnect()
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to detach shell session '{self.pid}': {exc}"
+            ) from exc
+        finally:
+            self._closed = True
+
+        return True
+
     async def resize(self, cols: int, rows: int) -> None:
         if cols <= 0 or rows <= 0:
             raise ShellSessionError("cols and rows must be positive integers")

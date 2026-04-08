@@ -19,6 +19,7 @@ Environment variables:
 """
 
 import asyncio
+import gc
 import os
 import sys
 import time
@@ -176,6 +177,7 @@ async def _scenario_token_attach(env: Environment) -> None:
 
     token = session.token
     _log(f"serialized token (len={len(token)})")
+    await session.detach()
 
     session2 = await env.attach_shell_session(token)
     _log(f"attached session  pid={session2.pid}")
@@ -321,6 +323,8 @@ async def _run_all() -> None:
 
     finally:
         await env.release()
+        gc.collect()
+        await asyncio.sleep(0)
         _log("environment released")
 
 
@@ -334,6 +338,8 @@ async def aenv_env():
     await env.initialize()
     yield env
     await env.release()
+    gc.collect()
+    await asyncio.sleep(0)
 
 
 async def test_pty_create_and_echo(aenv_env: Environment) -> None:

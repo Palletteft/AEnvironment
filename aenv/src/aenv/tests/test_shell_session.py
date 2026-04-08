@@ -169,6 +169,31 @@ class TestShellSession:
         assert backend.kill_calls == [handle.pid]
         handle.disconnect.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_detach_does_not_kill_pty(self):
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        assert await session.detach() is True
+        assert backend.kill_calls == []
+        handle.disconnect.assert_awaited_once()
+
 
 class TestEnvironmentShellAttach:
     @pytest.mark.asyncio
