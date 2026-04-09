@@ -21,16 +21,13 @@ const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
 
 // SandboxEnvInstanceService implements EnvInstanceService using the sandbox SDK.
 type SandboxEnvInstanceService struct {
-	connectionConfig      sandbox.ConnectionConfig
-	Registry              *SandboxRegistry
-	Store                 SandboxStore
-	templateClientFactory func() (sandboxTemplateClient, error)
+	connectionConfig sandbox.ConnectionConfig
+	Registry         *SandboxRegistry
+	Store            SandboxStore
 
 	// Local hot cache for live SDK objects (not serializable).
-	mu             sync.RWMutex
-	sandboxes      map[string]sandbox.Sandbox
-	templateLockMu sync.Mutex
-	templateLocks  map[string]*sync.Mutex
+	mu        sync.RWMutex
+	sandboxes map[string]sandbox.Sandbox
 }
 
 func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *SandboxEnvInstanceService {
@@ -42,11 +39,9 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *Sa
 	}
 
 	svc := &SandboxEnvInstanceService{
-		connectionConfig:      config,
-		Store:                 store,
-		templateClientFactory: newSandboxTemplateClientFactory(config),
-		sandboxes:             make(map[string]sandbox.Sandbox),
-		templateLocks:         make(map[string]*sync.Mutex),
+		connectionConfig: config,
+		Store:            store,
+		sandboxes:        make(map[string]sandbox.Sandbox),
 	}
 	svc.Registry = NewSandboxRegistry(store, config)
 	return svc
@@ -87,12 +82,6 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		sandboxID = connectedSb.GetSandboxID()
 		tunnelHeaders = connectedSb.GetSandboxHeaders()
 	} else {
-		resolvedTemplate, err := s.resolveTemplateForCreate(req, template)
-		if err != nil {
-			return nil, err
-		}
-		template = resolvedTemplate
-
 		meta := map[string]string{}
 		if image := req.GetImage(); image != "" {
 			meta[sandboxMetaKeyImage] = image

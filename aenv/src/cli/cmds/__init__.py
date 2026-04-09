@@ -27,6 +27,7 @@ from cli.cmds.login import login, logout
 from cli.cmds.pull import pull
 from cli.cmds.push import push
 from cli.cmds.run import run
+from cli.cmds.sandbox_template import sandbox_template
 from cli.cmds.service import service
 from cli.cmds.version import version
 
@@ -44,5 +45,6 @@ __all__ = [
     "build",
     "config",
     "instance",
+    "sandbox_template",
     "service",
 ]

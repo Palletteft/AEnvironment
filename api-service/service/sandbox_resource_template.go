@@ -4,17 +4,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
-	log "api-service/logger"
-	backend "envhub/models"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
 )
 
 const (
-	deployConfigCPUOverrideKey    = "__aenv_instance_cpu_override"
-	deployConfigMemoryOverrideKey = "__aenv_instance_memory_override"
+	defaultSandboxTemplatePort          = uint32(49999)
+	defaultSandboxTemplateWarmUpReplica = int32(1)
 )
 
 type sandboxTemplateClient interface {
@@ -22,9 +19,40 @@ type sandboxTemplateClient interface {
 	CreateTemplate(opts sandboxtemplate.CreateTemplateOpts) (*sandboxtemplate.TemplateInfo, error)
 }
 
-type sandboxResourceSpec struct {
-	CPUCount int32
-	MemoryMB int32
+type SandboxTemplateCreateSpec struct {
+	Name            string
+	RefImage        string
+	CPU             string
+	Memory          string
+	Port            uint32
+	HealthCheckPort uint32
+	WarmUpReplica   int32
+	TTLSeconds      int32
+}
+
+type SandboxTemplateValidationError struct {
+	Message string
+}
+
+func (e *SandboxTemplateValidationError) Error() string {
+	return e.Message
+}
+
+type SandboxTemplateService struct {
+	clientFactory func() (sandboxTemplateClient, error)
+}
+
+func NewSandboxTemplateService(apiKey, apiURL string) *SandboxTemplateService {
+	config := sandbox.ConnectionConfig{
+		APIKey: apiKey,
+	}
+	if apiURL != "" {
+		config.APIURL = apiURL
+	}
+
+	return &SandboxTemplateService{
+		clientFactory: newSandboxTemplateClientFactory(config),
+	}
 }
 
 func newSandboxTemplateClientFactory(config sandbox.ConnectionConfig) func() (sandboxTemplateClient, error) {
@@ -90,221 +118,104 @@ func ParseSandboxMemoryMB(raw string) (int32, error) {
 	return int32(total), nil
 }
 
-func MarkInstanceResourceOverrides(deployConfig map[string]interface{}, cpuOverride, memoryOverride bool) {
-	if deployConfig == nil {
-		return
+func normalizeSandboxTemplatePort(port uint32) uint32 {
+	if port == 0 {
+		return defaultSandboxTemplatePort
 	}
-	if cpuOverride {
-		deployConfig[deployConfigCPUOverrideKey] = true
-	}
-	if memoryOverride {
-		deployConfig[deployConfigMemoryOverrideKey] = true
-	}
+	return port
 }
 
-func ClearInstanceResourceOverrideMarkers(deployConfig map[string]interface{}) {
-	if deployConfig == nil {
-		return
+func normalizeSandboxTemplateWarmUpReplica(warmUpReplica int32) int32 {
+	if warmUpReplica <= 0 {
+		return defaultSandboxTemplateWarmUpReplica
 	}
-	delete(deployConfig, deployConfigCPUOverrideKey)
-	delete(deployConfig, deployConfigMemoryOverrideKey)
+	return warmUpReplica
 }
 
-func hasInstanceCPUOverride(env *backend.Env) bool {
-	if env == nil || env.DeployConfig == nil {
-		return false
-	}
-	override, _ := env.DeployConfig[deployConfigCPUOverrideKey].(bool)
-	return override
-}
-
-func hasInstanceMemoryOverride(env *backend.Env) bool {
-	if env == nil || env.DeployConfig == nil {
-		return false
-	}
-	override, _ := env.DeployConfig[deployConfigMemoryOverrideKey].(bool)
-	return override
-}
-
-func hasAnyInstanceResourceOverride(env *backend.Env) bool {
-	return hasInstanceCPUOverride(env) || hasInstanceMemoryOverride(env)
-}
-
-func resolveSandboxResourceSpec(env *backend.Env, baseInfo *sandboxtemplate.TemplateInfo) (sandboxResourceSpec, bool, error) {
-	if baseInfo == nil {
-		return sandboxResourceSpec{}, false, fmt.Errorf("base template info is required")
-	}
-	if baseInfo.CpuCount <= 0 {
-		return sandboxResourceSpec{}, false, fmt.Errorf("base template %q returned invalid cpuCount=%d", baseInfo.TemplateName, baseInfo.CpuCount)
-	}
-	if baseInfo.MemoryMb <= 0 {
-		return sandboxResourceSpec{}, false, fmt.Errorf("base template %q returned invalid memoryMb=%d", baseInfo.TemplateName, baseInfo.MemoryMb)
-	}
-
-	spec := sandboxResourceSpec{
-		CPUCount: baseInfo.CpuCount,
-		MemoryMB: baseInfo.MemoryMb,
-	}
-	needsDerivedTemplate := false
-
-	if env == nil {
-		return spec, false, nil
-	}
-
-	cpuRaw := strings.TrimSpace(env.GetCPU())
-	if cpuRaw != "" {
-		cpuCount, err := ParseSandboxCPUCount(cpuRaw)
-		if err != nil {
-			if hasInstanceCPUOverride(env) {
-				return sandboxResourceSpec{}, false, fmt.Errorf("invalid cpu override %q: %w", cpuRaw, err)
-			}
-			log.Warnf("invalid deployConfig.cpu=%q for env %s@%s, falling back to base cpu=%d: %v",
-				cpuRaw, env.Name, env.Version, baseInfo.CpuCount, err)
-		} else {
-			spec.CPUCount = cpuCount
-		}
-	}
-
-	memoryRaw := strings.TrimSpace(env.GetMemory())
-	if memoryRaw != "" {
-		memoryMB, err := ParseSandboxMemoryMB(memoryRaw)
-		if err != nil {
-			if hasInstanceMemoryOverride(env) {
-				return sandboxResourceSpec{}, false, fmt.Errorf("invalid memory override %q: %w", memoryRaw, err)
-			}
-			log.Warnf("invalid deployConfig.memory=%q for env %s@%s, falling back to base memory=%dMi: %v",
-				memoryRaw, env.Name, env.Version, baseInfo.MemoryMb, err)
-		} else {
-			spec.MemoryMB = memoryMB
-		}
-	}
-
-	if spec.CPUCount != baseInfo.CpuCount || spec.MemoryMB != baseInfo.MemoryMb {
-		needsDerivedTemplate = true
-	}
-
-	return spec, needsDerivedTemplate, nil
-}
-
-func buildDerivedSandboxTemplateName(baseInfo *sandboxtemplate.TemplateInfo, spec sandboxResourceSpec) string {
-	versionNum := 0
-	if baseInfo != nil && baseInfo.VersionNum > 0 {
-		versionNum = baseInfo.VersionNum
-	}
-	return fmt.Sprintf("aenv-auto-base-v%d-c%d-m%d", versionNum, spec.CPUCount, spec.MemoryMB)
-}
-
-func derivedTemplateMatches(info, baseInfo *sandboxtemplate.TemplateInfo, spec sandboxResourceSpec) bool {
-	if info == nil || baseInfo == nil {
-		return false
-	}
-	if info.RefImage != baseInfo.RefImage {
-		return false
-	}
-	if info.CpuCount != spec.CPUCount || info.MemoryMb != spec.MemoryMB {
-		return false
-	}
-	if info.Port != baseInfo.Port {
-		return false
-	}
-	if info.HealthCheckPort != baseInfo.HealthCheckPort {
-		return false
-	}
-	if info.WarmUpReplica != 0 {
-		return false
-	}
-	if info.TtlSeconds != baseInfo.TtlSeconds {
-		return false
-	}
-	return true
-}
-
-func isTemplateNotFoundError(err error) bool {
+func IsSandboxTemplateNotFoundError(err error) bool {
 	if err == nil {
 		return false
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "not found")
 }
 
-func (s *SandboxEnvInstanceService) lockTemplateName(name string) func() {
-	s.templateLockMu.Lock()
-	lock := s.templateLocks[name]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		s.templateLocks[name] = lock
+func SandboxTemplateReady(info *sandboxtemplate.TemplateInfo) bool {
+	if info == nil || info.EcpStatus == nil {
+		return false
 	}
-	s.templateLockMu.Unlock()
 
-	lock.Lock()
-	return lock.Unlock
+	target := int(info.WarmUpReplica)
+	if target <= 0 {
+		target = int(defaultSandboxTemplateWarmUpReplica)
+	}
+	return info.EcpStatus.Ready && info.EcpStatus.WarmSizeAvailable >= target
 }
 
-func (s *SandboxEnvInstanceService) resolveTemplateForCreate(env *backend.Env, templateName string) (string, error) {
-	if !strings.EqualFold(templateName, "base") {
-		if hasAnyInstanceResourceOverride(env) {
-			return "", fmt.Errorf("custom cpu/memory overrides require sandbox_template=base")
-		}
-		return templateName, nil
+func (s *SandboxTemplateService) CreateTemplate(spec SandboxTemplateCreateSpec) (*sandboxtemplate.TemplateInfo, error) {
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		return nil, &SandboxTemplateValidationError{Message: "name is required"}
 	}
 
-	templateClient, err := s.templateClientFactory()
+	refImage := strings.TrimSpace(spec.RefImage)
+	if refImage == "" {
+		return nil, &SandboxTemplateValidationError{Message: "ref_image is required"}
+	}
+
+	if spec.WarmUpReplica < 0 {
+		return nil, &SandboxTemplateValidationError{Message: "warm_up_replica must be >= 0"}
+	}
+	if spec.TTLSeconds < 0 {
+		return nil, &SandboxTemplateValidationError{Message: "ttl_seconds must be >= 0"}
+	}
+
+	cpuCount, err := ParseSandboxCPUCount(spec.CPU)
 	if err != nil {
-		return "", fmt.Errorf("failed to initialize sandbox template client: %w", err)
+		return nil, &SandboxTemplateValidationError{Message: err.Error()}
 	}
 
-	baseInfo, err := templateClient.GetTemplate("base")
+	memoryMB, err := ParseSandboxMemoryMB(spec.Memory)
 	if err != nil {
-		return "", fmt.Errorf("failed to get base sandbox template: %w", err)
+		return nil, &SandboxTemplateValidationError{Message: err.Error()}
 	}
 
-	spec, needsDerivedTemplate, err := resolveSandboxResourceSpec(env, baseInfo)
+	client, err := s.clientFactory()
 	if err != nil {
-		return "", err
-	}
-	if !needsDerivedTemplate {
-		return "base", nil
+		return nil, fmt.Errorf("failed to initialize sandbox template client: %w", err)
 	}
 
-	derivedName := buildDerivedSandboxTemplateName(baseInfo, spec)
-	unlock := s.lockTemplateName(derivedName)
-	defer unlock()
-
-	if info, err := templateClient.GetTemplate(derivedName); err == nil {
-		if !derivedTemplateMatches(info, baseInfo, spec) {
-			return "", fmt.Errorf("existing sandbox template %q does not match expected base image/resources", derivedName)
-		}
-		return derivedName, nil
-	} else if !isTemplateNotFoundError(err) {
-		return "", fmt.Errorf("failed to query derived sandbox template %q: %w", derivedName, err)
+	opts := sandboxtemplate.CreateTemplateOpts{
+		Name:            name,
+		RefImage:        refImage,
+		CpuCount:        cpuCount,
+		MemoryMb:        memoryMB,
+		Port:            normalizeSandboxTemplatePort(spec.Port),
+		HealthCheckPort: normalizeSandboxTemplatePort(spec.HealthCheckPort),
+		WarmUpReplica:   normalizeSandboxTemplateWarmUpReplica(spec.WarmUpReplica),
+		TtlSeconds:      spec.TTLSeconds,
 	}
 
-	createOpts := sandboxtemplate.CreateTemplateOpts{
-		Name:               derivedName,
-		RefImage:           baseInfo.RefImage,
-		VersionDescription: fmt.Sprintf("Auto-generated by AEnv from base template %s (version %d) with cpu=%d memory=%dMi", baseInfo.TemplateName, baseInfo.VersionNum, spec.CPUCount, spec.MemoryMB),
-		CpuCount:           spec.CPUCount,
-		MemoryMb:           spec.MemoryMB,
-		Port:               baseInfo.Port,
-		HealthCheckPort:    baseInfo.HealthCheckPort,
-		WarmUpReplica:      0,
-		TtlSeconds:         baseInfo.TtlSeconds,
-	}
-
-	info, err := templateClient.CreateTemplate(createOpts)
+	info, err := client.CreateTemplate(opts)
 	if err != nil {
-		if info, getErr := templateClient.GetTemplate(derivedName); getErr == nil {
-			if !derivedTemplateMatches(info, baseInfo, spec) {
-				return "", fmt.Errorf("derived sandbox template %q was created with unexpected configuration", derivedName)
-			}
-			return derivedName, nil
-		}
-		return "", fmt.Errorf("failed to create derived sandbox template %q: %w", derivedName, err)
+		return nil, fmt.Errorf("failed to create sandbox template %q: %w", name, err)
+	}
+	return info, nil
+}
+
+func (s *SandboxTemplateService) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return nil, &SandboxTemplateValidationError{Message: "name is required"}
 	}
 
-	if !derivedTemplateMatches(info, baseInfo, spec) {
-		return "", fmt.Errorf("created sandbox template %q does not match expected base image/resources", derivedName)
+	client, err := s.clientFactory()
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize sandbox template client: %w", err)
 	}
 
-	log.Infof("created derived sandbox template: name=%s baseVersion=%d cpu=%d memory=%dMi", derivedName, baseInfo.VersionNum, spec.CPUCount, spec.MemoryMB)
-	return derivedName, nil
+	info, err := client.GetTemplate(templateName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sandbox template %q: %w", templateName, err)
+	}
+	return info, nil
 }

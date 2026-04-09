@@ -541,12 +541,12 @@ def instance(cfg: Config):
 @click.option(
     "--cpu",
     type=str,
-    help="CPU override for the instance (for example: 2 or 2C)",
+    help="CPU override for backends that support instance-level resources (for example: 2 or 2C).",
 )
 @click.option(
     "--memory",
     type=str,
-    help="Memory override for the instance (for example: 4Gi or 512Mi)",
+    help="Memory override for backends that support instance-level resources (for example: 4Gi or 512Mi).",
 )
 @click.option(
     "--env",

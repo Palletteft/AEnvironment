@@ -123,8 +123,8 @@ class AEnvSchedulerClient:
             datasource: Optional datasource
             ttl: Time to live for instance
             instance_id: Optional sandbox ID to connect to an existing instance
-            cpu: Optional CPU override for the instance
-            memory: Optional memory override for the instance
+            cpu: Optional CPU override for backends that support instance-level resources
+            memory: Optional memory override for backends that support instance-level resources
             environment_variables: Optional environment variables
             arguments: Optional arguments
             owner: Optional owner of the instance

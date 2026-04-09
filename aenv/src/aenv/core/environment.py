@@ -148,8 +148,8 @@ class Environment:
             datasource: the data source for mounting on the mcp server
             ttl: Time to live in seconds defaults to 10 minutes
             instance_id: Optional sandbox ID to connect to an existing instance instead of creating a new one
-            cpu: Optional CPU override for the instance
-            memory: Optional memory override for the instance
+            cpu: Optional CPU override for backends that support instance-level resources
+            memory: Optional memory override for backends that support instance-level resources
             environment_variables: Optional environment variables set in envInstance
             arguments: Optional command line arguments for envInstance entrypoint
             aenv_url: AEnv Scheduler URL (defaults to env var AENV_SYSTEM_URL)

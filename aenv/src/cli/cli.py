@@ -26,6 +26,7 @@ from cli.cmds import (
     pull,
     push,
     run,
+    sandbox_template,
     service,
     version,
 )
@@ -64,6 +65,7 @@ cli.add_command(version)
 cli.add_command(build)
 cli.add_command(config)
 cli.add_command(instance)
+cli.add_command(sandbox_template)
 cli.add_command(service)
 
 if __name__ == "__main__":

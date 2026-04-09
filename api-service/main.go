@@ -115,6 +115,7 @@ func main() {
 
 	// sandbox backend (always available via config center)
 	var sandboxRegistry *service.SandboxRegistry
+	var sandboxTemplateController *controller.SandboxTemplateController
 	{
 		var sandboxStore service.SandboxStore
 		if redisClient != nil {
@@ -125,6 +126,9 @@ func main() {
 		sandboxSvc := service.NewSandboxEnvInstanceService(sbAPIKey, sbAPIURL, sandboxStore)
 		serviceRegistry.Register("sandbox", sandboxSvc)
 		sandboxRegistry = sandboxSvc.Registry
+		sandboxTemplateController = controller.NewSandboxTemplateController(
+			service.NewSandboxTemplateService(sbAPIKey, sbAPIURL),
+		)
 	}
 
 	// k8s / standard / faas backends require schedule addr from config center
@@ -154,6 +158,13 @@ func main() {
 	mainRouter.GET("/env-instance/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), envInstanceController.GetEnvInstance)
 	mainRouter.DELETE("/env-instance/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), envInstanceController.DeleteEnvInstance)
 	mainRouter.POST("/env/:name/:version/tools", envInstanceController.DiscoverTools)
+	mainRouter.POST("/sandbox-template",
+		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
+		middleware.RateLimit(qps),
+		sandboxTemplateController.Create)
+	mainRouter.GET("/sandbox-template/:name",
+		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
+		sandboxTemplateController.Get)
 
 	// Service routes
 	if envServiceController != nil {

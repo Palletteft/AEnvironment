@@ -18,7 +18,6 @@ package controller
 
 import (
 	"fmt"
-	"strings"
 
 	"api-service/models"
 	backendmodels "envhub/models"
@@ -111,33 +110,21 @@ func (ctrl *EnvInstanceController) CreateEnvInstance(c *gin.Context) {
 		backendEnv.DeployConfig["arguments"] = req.Arguments
 	}
 	if req.InstanceID == "" {
-		if req.CPU != "" {
-			if _, err := service.ParseSandboxCPUCount(req.CPU); err != nil {
-				backendmodels.JSONErrorWithMessage(c, 400, "Invalid cpu value: "+err.Error())
-				return
-			}
-			backendEnv.DeployConfig["cpu"] = req.CPU
-		}
-		if req.Memory != "" {
-			if _, err := service.ParseSandboxMemoryMB(req.Memory); err != nil {
-				backendmodels.JSONErrorWithMessage(c, 400, "Invalid memory value: "+err.Error())
-				return
-			}
-			backendEnv.DeployConfig["memory"] = req.Memory
-		}
-		if strings.EqualFold(backendEnv.Backend, service.DefaultBackend) {
-			templateName := "base"
-			if value, ok := backendEnv.DeployConfig["sandbox_template"]; ok {
-				if str, ok := value.(string); ok && str != "" {
-					templateName = str
+		if backendEnv.Backend != service.DefaultBackend {
+			if req.CPU != "" {
+				if _, err := service.ParseSandboxCPUCount(req.CPU); err != nil {
+					backendmodels.JSONErrorWithMessage(c, 400, "Invalid cpu value: "+err.Error())
+					return
 				}
+				backendEnv.DeployConfig["cpu"] = req.CPU
 			}
-			if (req.CPU != "" || req.Memory != "") && !strings.EqualFold(templateName, "base") {
-				backendmodels.JSONErrorWithMessage(c, 400, "Custom cpu/memory overrides require sandbox_template=base")
-				return
+			if req.Memory != "" {
+				if _, err := service.ParseSandboxMemoryMB(req.Memory); err != nil {
+					backendmodels.JSONErrorWithMessage(c, 400, "Invalid memory value: "+err.Error())
+					return
+				}
+				backendEnv.DeployConfig["memory"] = req.Memory
 			}
-			service.MarkInstanceResourceOverrides(backendEnv.DeployConfig, req.CPU != "", req.Memory != "")
-			defer service.ClearInstanceResourceOverrideMarkers(backendEnv.DeployConfig)
 		}
 	}
 	// Set TTL for environment
@@ -162,7 +149,6 @@ func (ctrl *EnvInstanceController) CreateEnvInstance(c *gin.Context) {
 		backendmodels.JSONErrorWithMessage(c, 500, "Failed to create: "+err.Error())
 		return
 	}
-	service.ClearInstanceResourceOverrideMarkers(backendEnv.DeployConfig)
 	envInstance.Env = backendEnv
 
 	// Set owner from DeployConfig if available (controller stores it in pod labels but doesn't return it)

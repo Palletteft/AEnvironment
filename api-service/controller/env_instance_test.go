@@ -82,7 +82,7 @@ func newTestEnvInstanceRouter(t *testing.T, env *backendmodel.Env, svc service.E
 	}))
 
 	registry := service.NewEnvInstanceServiceRegistry()
-	registry.Register(service.DefaultBackend, svc)
+	registry.Register(env.Backend, svc)
 
 	backendClient, err := service.NewBackendClient(backendServer.URL, 16, time.Minute)
 	if err != nil {
@@ -95,7 +95,7 @@ func newTestEnvInstanceRouter(t *testing.T, env *backendmodel.Env, svc service.E
 	return router, backendServer.Close
 }
 
-func TestCreateEnvInstance_PropagatesResourceOverridesForSandbox(t *testing.T) {
+func TestCreateEnvInstance_IgnoresResourceOverridesForSandbox(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := &backendmodel.Env{
@@ -124,17 +124,17 @@ func TestCreateEnvInstance_PropagatesResourceOverridesForSandbox(t *testing.T) {
 	if stub.createCalls != 1 {
 		t.Fatalf("expected CreateEnvInstance to be called once, got %d", stub.createCalls)
 	}
-	if got := stub.lastReq.DeployConfig["cpu"]; got != "2C" {
-		t.Fatalf("expected request cpu override to be propagated, got %#v", got)
+	if got := stub.lastReq.DeployConfig["cpu"]; got != "1" {
+		t.Fatalf("expected sandbox to keep env cpu, got %#v", got)
 	}
-	if got := stub.lastReq.DeployConfig["memory"]; got != "4Gi" {
-		t.Fatalf("expected request memory override to be propagated, got %#v", got)
+	if got := stub.lastReq.DeployConfig["memory"]; got != "2Gi" {
+		t.Fatalf("expected sandbox to keep env memory, got %#v", got)
 	}
-	if override, _ := stub.lastReq.DeployConfig["__aenv_instance_cpu_override"].(bool); !override {
-		t.Fatalf("expected cpu override marker to be set before service call")
+	if _, ok := stub.lastReq.DeployConfig["__aenv_instance_cpu_override"]; ok {
+		t.Fatalf("expected sandbox override marker to be absent")
 	}
-	if override, _ := stub.lastReq.DeployConfig["__aenv_instance_memory_override"].(bool); !override {
-		t.Fatalf("expected memory override marker to be set before service call")
+	if _, ok := stub.lastReq.DeployConfig["__aenv_instance_memory_override"]; ok {
+		t.Fatalf("expected sandbox override marker to be absent")
 	}
 
 	var resp apimodels.ClientResponse[apimodels.EnvInstance]
@@ -144,47 +144,18 @@ func TestCreateEnvInstance_PropagatesResourceOverridesForSandbox(t *testing.T) {
 	if resp.Data.Env == nil {
 		t.Fatalf("expected response env to be populated")
 	}
-	if got := resp.Data.Env.DeployConfig["cpu"]; got != "2C" {
-		t.Fatalf("expected response cpu override to remain visible, got %#v", got)
+	if got := resp.Data.Env.DeployConfig["cpu"]; got != "1" {
+		t.Fatalf("expected response to keep original sandbox cpu, got %#v", got)
 	}
-	if got := resp.Data.Env.DeployConfig["memory"]; got != "4Gi" {
-		t.Fatalf("expected response memory override to remain visible, got %#v", got)
+	if got := resp.Data.Env.DeployConfig["memory"]; got != "2Gi" {
+		t.Fatalf("expected response to keep original sandbox memory, got %#v", got)
 	}
 	if len(resp.Data.Env.DeployConfig) != 3 {
-		t.Fatalf("expected internal override markers to be removed from response, got deployConfig=%#v", resp.Data.Env.DeployConfig)
+		t.Fatalf("expected sandbox response deployConfig to remain unchanged, got %#v", resp.Data.Env.DeployConfig)
 	}
 }
 
-func TestCreateEnvInstance_RejectsInvalidCPUOverride(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	env := &backendmodel.Env{
-		Name:    "demo",
-		Version: "1.0.0",
-		Backend: service.DefaultBackend,
-		DeployConfig: map[string]interface{}{
-			"sandbox_template": "base",
-		},
-	}
-	stub := &stubEnvInstanceService{}
-	router, cleanup := newTestEnvInstanceRouter(t, env, stub)
-	defer cleanup()
-
-	body := bytes.NewBufferString(`{"envName":"demo@1.0.0","cpu":"0.5C"}`)
-	req := httptest.NewRequest(http.MethodPost, "/env-instance", body)
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d: %s", w.Code, w.Body.String())
-	}
-	if stub.createCalls != 0 {
-		t.Fatalf("expected service CreateEnvInstance not to be called, got %d", stub.createCalls)
-	}
-}
-
-func TestCreateEnvInstance_RejectsOverridesForCustomSandboxTemplate(t *testing.T) {
+func TestCreateEnvInstance_IgnoresRequestOverridesForCustomSandboxTemplate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := &backendmodel.Env{
@@ -205,30 +176,28 @@ func TestCreateEnvInstance_RejectsOverridesForCustomSandboxTemplate(t *testing.T
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if stub.createCalls != 0 {
-		t.Fatalf("expected service CreateEnvInstance not to be called, got %d", stub.createCalls)
+	if stub.createCalls != 1 {
+		t.Fatalf("expected service CreateEnvInstance to be called once, got %d", stub.createCalls)
 	}
 }
 
-func TestCreateEnvInstance_AcceptsCaseInsensitiveBaseSandboxTemplate(t *testing.T) {
+func TestCreateEnvInstance_PropagatesResourceOverridesForNonSandbox(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := &backendmodel.Env{
-		Name:    "demo",
-		Version: "1.0.0",
-		Backend: service.DefaultBackend,
-		DeployConfig: map[string]interface{}{
-			"sandbox_template": "Base",
-		},
+		Name:         "demo",
+		Version:      "1.0.0",
+		Backend:      "local",
+		DeployConfig: map[string]interface{}{},
 	}
 	stub := &stubEnvInstanceService{}
 	router, cleanup := newTestEnvInstanceRouter(t, env, stub)
 	defer cleanup()
 
-	body := bytes.NewBufferString(`{"envName":"demo@1.0.0","cpu":"2C"}`)
+	body := bytes.NewBufferString(`{"envName":"demo@1.0.0","cpu":"2C","memory":"4Gi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/env-instance", body)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -239,5 +208,38 @@ func TestCreateEnvInstance_AcceptsCaseInsensitiveBaseSandboxTemplate(t *testing.
 	}
 	if stub.createCalls != 1 {
 		t.Fatalf("expected service CreateEnvInstance to be called once, got %d", stub.createCalls)
+	}
+	if got := stub.lastReq.DeployConfig["cpu"]; got != "2C" {
+		t.Fatalf("expected non-sandbox cpu override to be propagated, got %#v", got)
+	}
+	if got := stub.lastReq.DeployConfig["memory"]; got != "4Gi" {
+		t.Fatalf("expected non-sandbox memory override to be propagated, got %#v", got)
+	}
+}
+
+func TestCreateEnvInstance_RejectsInvalidCPUOverrideForNonSandbox(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	env := &backendmodel.Env{
+		Name:         "demo",
+		Version:      "1.0.0",
+		Backend:      "local",
+		DeployConfig: map[string]interface{}{},
+	}
+	stub := &stubEnvInstanceService{}
+	router, cleanup := newTestEnvInstanceRouter(t, env, stub)
+	defer cleanup()
+
+	body := bytes.NewBufferString(`{"envName":"demo@1.0.0","cpu":"0.5C"}`)
+	req := httptest.NewRequest(http.MethodPost, "/env-instance", body)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if stub.createCalls != 0 {
+		t.Fatalf("expected service CreateEnvInstance not to be called, got %d", stub.createCalls)
 	}
 }

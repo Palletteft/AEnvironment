@@ -276,6 +276,36 @@ class AEnvHubClient:
         """
         return self._make_request("POST", "/env", data=meta_data)
 
+    def create_sandbox_template(
+        self,
+        name: str,
+        ref_image: str,
+        cpu: str,
+        memory: str,
+        port: Optional[int] = None,
+        health_check_port: Optional[int] = None,
+        warm_up_replica: Optional[int] = None,
+        ttl_seconds: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        data: Dict[str, Any] = {
+            "name": name,
+            "ref_image": ref_image,
+            "cpu": cpu,
+            "memory": memory,
+        }
+        if port is not None:
+            data["port"] = port
+        if health_check_port is not None:
+            data["health_check_port"] = health_check_port
+        if warm_up_replica is not None:
+            data["warm_up_replica"] = warm_up_replica
+        if ttl_seconds is not None:
+            data["ttl_seconds"] = ttl_seconds
+        return self._make_request("POST", "/sandbox-template", data=data)
+
+    def get_sandbox_template(self, name: str) -> Dict[str, Any]:
+        return self._make_request("GET", f"/sandbox-template/{name}")
+
     def update_environment(self, meta_data):
         name = meta_data.get("name")
         version = meta_data.get("version")

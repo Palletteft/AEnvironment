@@ -90,8 +90,8 @@ class EnvInstanceCreateRequest(BaseModel):
     datasource: str = Field(default="", description="Data source")
     ttl: str = Field(default="", description="time_to_live")
     instance_id: Optional[str] = Field(None, description="Optional sandbox ID to connect to an existing instance instead of creating a new one")
-    cpu: Optional[str] = Field(None, description="Optional CPU override for the instance")
-    memory: Optional[str] = Field(None, description="Optional memory override for the instance")
+    cpu: Optional[str] = Field(None, description="Optional CPU override for backends that support instance-level resources")
+    memory: Optional[str] = Field(None, description="Optional memory override for backends that support instance-level resources")
     environment_variables: Optional[Dict[str, str]] = (
         Field(None, description="Environment variables"),
     )
