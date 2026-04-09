@@ -6,6 +6,7 @@
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
 
+import asyncio
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock
@@ -33,6 +34,7 @@ class FakePtyBackend:
 
     def __init__(self, handle: FakePtyHandle):
         self.handle = handle
+        self.connect_handles: list[FakePtyHandle] = []
         self.sent_inputs: list[tuple[int, bytes]] = []
         self.resize_calls: list[tuple[int, PtySize]] = []
         self.kill_calls: list[int] = []
@@ -47,6 +49,8 @@ class FakePtyBackend:
 
     async def connect_pty(self, pid, on_data):
         self.connect_calls.append({"pid": pid, "on_data": on_data})
+        if self.connect_handles:
+            return self.connect_handles.pop(0)
         return self.handle
 
     async def send_pty_input(self, pid, data):
@@ -172,9 +176,42 @@ class TestShellSession:
         handle.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_send_fails_when_stream_is_broken(self):
+    async def test_send_reconnects_when_stream_break_is_retryable(self):
         handle = FakePtyHandle()
         handle.stream_error = "internal: protocol error: unexpected EOF"
+        backend = FakePtyBackend(handle)
+        replacement = FakePtyHandle(pid=handle.pid)
+        backend.connect_handles.append(replacement)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.connect_calls) == 1
+        assert backend.connect_calls[0]["pid"] == handle.pid
+        assert session._handle is replacement
+        replacement.disconnect.assert_not_awaited()
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == handle.pid
+
+    @pytest.mark.asyncio
+    async def test_send_fails_when_stream_break_is_not_retryable(self):
+        handle = FakePtyHandle()
+        handle.stream_error = "permission denied"
         backend = FakePtyBackend(handle)
         session = ShellSession(
             object(),
@@ -197,7 +234,48 @@ class TestShellSession:
             await session.send("pwd")
 
     @pytest.mark.asyncio
-    async def test_wait_fails_when_stream_breaks_mid_command(self):
+    async def test_wait_reconnects_when_stream_breaks_mid_command(self):
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        replacement = FakePtyHandle(pid=handle.pid)
+        backend.connect_handles.append(replacement)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+        handle.stream_error = "internal: protocol error: unexpected EOF"
+        wait_task = asyncio.create_task(session.wait(timeout=1.0))
+        await session._on_handle_state_change()
+        await asyncio.sleep(0)
+
+        marker = session._pending_marker
+        assert marker is not None
+        await session._on_pty_data(
+            f"/tmp/demo\n__AENV_SHELL_MARKER__:{marker}:0\n".encode("utf-8")
+        )
+
+        result = await wait_task
+        assert result.exit_code == 0
+        assert "/tmp/demo" in result.stdout
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_wait_fails_when_stream_breaks_mid_command_non_retryable(self):
         handle = FakePtyHandle()
         backend = FakePtyBackend(handle)
         session = ShellSession(
@@ -218,7 +296,7 @@ class TestShellSession:
         session._bind_handle(handle)
 
         await session.send("pwd")
-        handle.stream_error = "internal: protocol error: unexpected EOF"
+        handle.stream_error = "permission denied"
         await session._on_handle_state_change()
 
         with pytest.raises(ShellSessionError, match="before command completed"):

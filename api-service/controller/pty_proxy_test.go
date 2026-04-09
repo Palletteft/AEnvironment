@@ -22,6 +22,16 @@ func TestIsSandboxSDKRetryableStreamError(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "bad gateway",
+			err:  errors.New("HTTP status 502 Bad Gateway: upstream unavailable"),
+			want: true,
+		},
+		{
+			name: "connect unavailable",
+			err:  errors.New("rpc error: code = Unavailable desc = upstream connect error"),
+			want: true,
+		},
+		{
 			name: "connection reset",
 			err:  errors.New("read tcp 127.0.0.1:1234->127.0.0.1:5678: connection reset by peer"),
 			want: true,

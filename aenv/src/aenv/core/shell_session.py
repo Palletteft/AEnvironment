@@ -25,6 +25,31 @@ MARKER_PATTERN = re.compile(
     rb"__AENV_SHELL_MARKER__:(?P<marker>[0-9a-f]+):(?P<code>-?\d+)\r?\n?"
 )
 TOKEN_VERSION = 2
+RETRYABLE_STREAM_MARKERS = (
+    "http status 502",
+    "bad gateway",
+    "gateway timeout",
+    "service unavailable",
+    "code = unavailable",
+    "unavailable",
+    "unexpected eof",
+    "transport is closing",
+    "connection reset by peer",
+    "client connection lost",
+    "stream terminated by rst_stream",
+    "pty output stream closed unexpectedly",
+)
+
+
+def _is_retryable_stream_error(message: Optional[str]) -> bool:
+    if not message:
+        return False
+
+    lowered = message.lower()
+    if "context deadline exceeded" in lowered and "timeout" in lowered:
+        return True
+
+    return any(marker in lowered for marker in RETRYABLE_STREAM_MARKERS)
 
 
 @dataclass
@@ -93,6 +118,7 @@ class ShellSession:
         self._data_event = asyncio.Event()
         self._pending_marker: Optional[str] = None
         self._pending_start_offset: Optional[int] = None
+        self._reconnect_lock = asyncio.Lock()
 
     @classmethod
     async def create(
@@ -238,6 +264,8 @@ class ShellSession:
 
             stream_error = getattr(self._handle, "stream_error", None)
             if stream_error:
+                if await self._reconnect_stream_if_needed():
+                    continue
                 self._pending_marker = None
                 self._pending_start_offset = None
                 raise ShellSessionError(
@@ -301,6 +329,7 @@ class ShellSession:
         if cols <= 0 or rows <= 0:
             raise ShellSessionError("cols and rows must be positive integers")
 
+        await self._ensure_alive()
         try:
             await self._backend.resize_pty(
                 self.pid,
@@ -333,11 +362,53 @@ class ShellSession:
             raise ShellSessionError(
                 f"Shell session is no longer running (exit_code={self._handle.exit_code})"
             )
+        if await self._reconnect_stream_if_needed():
+            return
+
         stream_error = getattr(self._handle, "stream_error", None)
         if stream_error:
             raise ShellSessionError(
                 f"Shell session output stream failed: {stream_error}"
             )
+
+    async def _reconnect_stream_if_needed(self, *, force: bool = False) -> bool:
+        if self._closed or self._handle.exit_code is not None:
+            return False
+
+        initial_error = getattr(self._handle, "stream_error", None)
+        if not force and not _is_retryable_stream_error(initial_error):
+            return False
+
+        async with self._reconnect_lock:
+            if self._closed or self._handle.exit_code is not None:
+                return False
+
+            current_error = getattr(self._handle, "stream_error", None)
+            if not force and not _is_retryable_stream_error(current_error):
+                return False
+
+            old_handle = self._handle
+            buffered_data: list[bytes] = []
+            try:
+                handle = await self._backend.connect_pty(
+                    self.pid, buffered_data.append
+                )
+            except Exception as exc:
+                raise ShellSessionError(
+                    f"Failed to reconnect shell session '{self.pid}' after output stream interruption: {exc}"
+                ) from exc
+
+            self._bind_handle(handle)
+            for chunk in buffered_data:
+                await self._on_pty_data(chunk)
+
+            try:
+                await old_handle.disconnect()
+            except Exception:
+                pass
+
+            self._data_event.set()
+            return True
 
     def _find_marker(self, marker_bytes: bytes) -> Optional[tuple[bytes, int, int]]:
         if self._pending_start_offset is None:

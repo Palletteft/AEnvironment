@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"api-service/constants"
 	log "api-service/logger"
@@ -18,7 +19,10 @@ import (
 
 // PTY proxy path constants.
 const (
-	PathPtyPrefix = "/pty"
+	PathPtyPrefix           = "/pty"
+	ptyRetryAttempts        = 3
+	ptyRetryBaseDelay       = 200 * time.Millisecond
+	ptySSEHeartbeatInterval = 10 * time.Second
 )
 
 // ---------------------------------------------------------------------------
@@ -138,6 +142,9 @@ func (g *MCPGateway) ptyOutputPump(
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
 				log.Debugf("[pty-proxy] pid=%d connect retryable error, reconnecting: %v", pid, err)
+				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
+					return
+				}
 				continue
 			}
 			log.Warnf("[pty-proxy] pid=%d ConnectToProcess error: %v", pid, err)
@@ -149,6 +156,9 @@ func (g *MCPGateway) ptyOutputPump(
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
 				log.Debugf("[pty-proxy] pid=%d stream retryable error, reconnecting: %v", pid, err)
+				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
+					return
+				}
 				continue
 			}
 			log.Warnf("[pty-proxy] pid=%d Wait error: %v", pid, err)
@@ -334,10 +344,17 @@ func (g *MCPGateway) streamPtyEventsSSE(c *gin.Context, ch <-chan ptyOutputEvent
 	}
 
 	ctx := c.Request.Context()
+	heartbeat := time.NewTicker(ptySSEHeartbeatInterval)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(c.Writer, ": keepalive\n\n")
+			if hasFlusher {
+				flusher.Flush()
+			}
 		case evt, ok := <-ch:
 			if !ok {
 				return
@@ -394,6 +411,9 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, p
 		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
+				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
+					return
+				}
 				continue
 			}
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
@@ -406,6 +426,9 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, p
 		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
+				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
+					return
+				}
 				continue
 			}
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
@@ -458,6 +481,12 @@ func isSandboxSDKRetryableStreamError(err error) bool {
 	}
 
 	retryableMarkers := []string{
+		"http status 502",
+		"bad gateway",
+		"gateway timeout",
+		"service unavailable",
+		"code = unavailable",
+		"unavailable",
 		"unexpected eof",
 		"transport is closing",
 		"connection reset by peer",
@@ -472,6 +501,62 @@ func isSandboxSDKRetryableStreamError(err error) bool {
 	return false
 }
 
+func sleepWithContext(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (g *MCPGateway) retryPtyControlOperation(
+	ctx context.Context,
+	instanceID string,
+	pid uint32,
+	opName string,
+	fn func(sb sandbox.Sandbox) error,
+) error {
+	var lastErr error
+
+	for attempt := 1; attempt <= ptyRetryAttempts; attempt++ {
+		sb := g.sandboxRegistry.GetSandbox(instanceID)
+		if sb == nil {
+			return fmt.Errorf("sandbox instance not found: %s", instanceID)
+		}
+
+		if err := fn(sb); err != nil {
+			lastErr = err
+			if !isSandboxSDKRetryableStreamError(err) || attempt == ptyRetryAttempts {
+				return err
+			}
+
+			log.Warnf(
+				"[pty-proxy] %s pid=%d attempt=%d/%d hit retryable error, retrying: %v",
+				opName,
+				pid,
+				attempt,
+				ptyRetryAttempts,
+				err,
+			)
+			if !sleepWithContext(ctx, time.Duration(attempt)*ptyRetryBaseDelay) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		return nil
+	}
+
+	return lastErr
+}
+
 // ---------------------------------------------------------------------------
 // PTY Input / Resize / Kill
 // ---------------------------------------------------------------------------
@@ -481,8 +566,9 @@ type ptyInputRequest struct {
 }
 
 func (g *MCPGateway) handlePtySendInput(c *gin.Context) {
-	sb := g.getSandboxForPty(c)
-	if sb == nil {
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	if instanceID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing " + constants.HeaderEnvInstanceID + " header"})
 		return
 	}
 
@@ -503,7 +589,15 @@ func (g *MCPGateway) handlePtySendInput(c *gin.Context) {
 		return
 	}
 
-	if err := sb.Commands().SendPtyInput(c.Request.Context(), pid, data); err != nil {
+	if err := g.retryPtyControlOperation(
+		c.Request.Context(),
+		instanceID,
+		pid,
+		"SendPtyInput",
+		func(sb sandbox.Sandbox) error {
+			return sb.Commands().SendPtyInput(c.Request.Context(), pid, data)
+		},
+	); err != nil {
 		log.Errorf("[pty-proxy] SendPtyInput pid=%d failed: %v", pid, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to send pty input: " + err.Error()})
 		return
@@ -518,8 +612,9 @@ type ptyResizeRequest struct {
 }
 
 func (g *MCPGateway) handlePtyResize(c *gin.Context) {
-	sb := g.getSandboxForPty(c)
-	if sb == nil {
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
+	if instanceID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing " + constants.HeaderEnvInstanceID + " header"})
 		return
 	}
 
@@ -534,7 +629,15 @@ func (g *MCPGateway) handlePtyResize(c *gin.Context) {
 		return
 	}
 
-	if err := sb.Commands().ResizePty(c.Request.Context(), pid, sandbox.PtySize{Rows: req.Rows, Cols: req.Cols}); err != nil {
+	if err := g.retryPtyControlOperation(
+		c.Request.Context(),
+		instanceID,
+		pid,
+		"ResizePty",
+		func(sb sandbox.Sandbox) error {
+			return sb.Commands().ResizePty(c.Request.Context(), pid, sandbox.PtySize{Rows: req.Rows, Cols: req.Cols})
+		},
+	); err != nil {
 		log.Errorf("[pty-proxy] ResizePty pid=%d failed: %v", pid, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resize pty: " + err.Error()})
 		return
