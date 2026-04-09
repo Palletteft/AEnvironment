@@ -128,6 +128,8 @@ class Environment:
         datasource: str = "",
         ttl: str = "30m",
         instance_id: Optional[str] = None,
+        cpu: Optional[str] = None,
+        memory: Optional[str] = None,
         environment_variables: Optional[Dict[str, str]] = None,
         arguments: Optional[List[str]] = None,
         aenv_url: Optional[str] = None,
@@ -146,6 +148,8 @@ class Environment:
             datasource: the data source for mounting on the mcp server
             ttl: Time to live in seconds defaults to 10 minutes
             instance_id: Optional sandbox ID to connect to an existing instance instead of creating a new one
+            cpu: Optional CPU override for the instance
+            memory: Optional memory override for the instance
             environment_variables: Optional environment variables set in envInstance
             arguments: Optional command line arguments for envInstance entrypoint
             aenv_url: AEnv Scheduler URL (defaults to env var AENV_SYSTEM_URL)
@@ -160,6 +164,8 @@ class Environment:
         self.datasource = datasource
         self.instance_id = instance_id
         self._owns_instance = instance_id is None
+        self.cpu = cpu
+        self.memory = memory
         self.environment_variables = environment_variables or {}
         self.arguments = arguments or []
         self.dummy_instance_ip = os.getenv("DUMMY_INSTANCE_IP")
@@ -1160,6 +1166,8 @@ class Environment:
                 name=self.env_name,
                 datasource=self.datasource,
                 instance_id=self.instance_id,
+                cpu=self.cpu,
+                memory=self.memory,
                 environment_variables=env_vars,
                 arguments=self.arguments,
                 ttl=self.ttl,
