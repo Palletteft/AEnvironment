@@ -454,6 +454,8 @@ async def _deploy_instance(
     env_name: str,
     datasource: str,
     ttl: str,
+    cpu: Optional[str],
+    memory: Optional[str],
     environment_variables: Dict[str, str],
     arguments: list,
     aenv_url: Optional[str],
@@ -473,6 +475,8 @@ async def _deploy_instance(
         env_name=env_name,
         datasource=datasource,
         ttl=ttl,
+        cpu=cpu,
+        memory=memory,
         environment_variables=environment_variables,
         arguments=arguments,
         aenv_url=aenv_url,
@@ -533,6 +537,16 @@ def instance(cfg: Config):
     "-t",
     default="30m",
     help="Time to live for the instance (e.g., 30m, 1h, 2h)",
+)
+@click.option(
+    "--cpu",
+    type=str,
+    help="CPU override for the instance (for example: 2 or 2C)",
+)
+@click.option(
+    "--memory",
+    type=str,
+    help="Memory override for the instance (for example: 4Gi or 512Mi)",
 )
 @click.option(
     "--env",
@@ -602,6 +616,8 @@ def create(
     env_name: Optional[str],
     datasource: str,
     ttl: str,
+    cpu: Optional[str],
+    memory: Optional[str],
     environment_variables: tuple,
     arguments: tuple,
     system_url: Optional[str],
@@ -682,6 +698,10 @@ def create(
     if datasource:
         console.print(f"   Datasource: {datasource}")
     console.print(f"   TTL: {ttl}")
+    if cpu:
+        console.print(f"   CPU: {cpu}")
+    if memory:
+        console.print(f"   Memory: {memory}")
     if env_vars:
         console.print(f"   Environment Variables: {len(env_vars)} variables")
     if args:
@@ -696,6 +716,8 @@ def create(
                     env_name=env_name,
                     datasource=datasource,
                     ttl=ttl,
+                    cpu=cpu,
+                    memory=memory,
                     environment_variables=env_vars,
                     arguments=args,
                     aenv_url=system_url,

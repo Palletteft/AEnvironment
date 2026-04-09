@@ -109,6 +109,8 @@ class AEnvSchedulerClient:
         datasource: str = "",
         ttl: str = "",
         instance_id: Optional[str] = None,
+        cpu: Optional[str] = None,
+        memory: Optional[str] = None,
         environment_variables: Optional[Dict[str, str]] = None,
         arguments: Optional[List[str]] = None,
         owner: Optional[str] = None,
@@ -121,6 +123,8 @@ class AEnvSchedulerClient:
             datasource: Optional datasource
             ttl: Time to live for instance
             instance_id: Optional sandbox ID to connect to an existing instance
+            cpu: Optional CPU override for the instance
+            memory: Optional memory override for the instance
             environment_variables: Optional environment variables
             arguments: Optional arguments
             owner: Optional owner of the instance
@@ -135,12 +139,14 @@ class AEnvSchedulerClient:
             raise NetworkError("Client not connected")
 
         logger.info(
-            f"Creating environment instance: {name}, datasource: {datasource}, ttl: {ttl}, instance_id: {instance_id}, environment_variables: {environment_variables}, arguments: {arguments}, owner: {owner}, url: {self.base_url}"
+            f"Creating environment instance: {name}, datasource: {datasource}, ttl: {ttl}, instance_id: {instance_id}, cpu: {cpu}, memory: {memory}, environment_variables: {environment_variables}, arguments: {arguments}, owner: {owner}, url: {self.base_url}"
         )
         request = EnvInstanceCreateRequest(
             envName=name,
             datasource=datasource,
             instance_id=instance_id,
+            cpu=cpu,
+            memory=memory,
             environment_variables=environment_variables,
             arguments=arguments,
             ttl=ttl,
