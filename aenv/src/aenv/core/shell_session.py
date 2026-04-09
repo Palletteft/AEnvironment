@@ -236,6 +236,14 @@ class ShellSession:
                     f"Shell session exited before command completed (exit_code={self._handle.exit_code})"
                 )
 
+            stream_error = getattr(self._handle, "stream_error", None)
+            if stream_error:
+                self._pending_marker = None
+                self._pending_start_offset = None
+                raise ShellSessionError(
+                    f"Shell session output stream failed before command completed: {stream_error}"
+                )
+
             timeout_remaining = None
             if deadline is not None:
                 timeout_remaining = deadline - loop.time()
@@ -310,15 +318,25 @@ class ShellSession:
         self._handle = handle
         if hasattr(handle, "_on_pty"):
             handle._on_pty = self._on_pty_data
+        if hasattr(handle, "_on_state"):
+            handle._on_state = self._on_handle_state_change
 
     async def _on_pty_data(self, data: bytes) -> None:
         self._buffer.extend(data)
+        self._data_event.set()
+
+    async def _on_handle_state_change(self) -> None:
         self._data_event.set()
 
     async def _ensure_alive(self) -> None:
         if self._handle.exit_code is not None:
             raise ShellSessionError(
                 f"Shell session is no longer running (exit_code={self._handle.exit_code})"
+            )
+        stream_error = getattr(self._handle, "stream_error", None)
+        if stream_error:
+            raise ShellSessionError(
+                f"Shell session output stream failed: {stream_error}"
             )
 
     def _find_marker(self, marker_bytes: bytes) -> Optional[tuple[bytes, int, int]]:

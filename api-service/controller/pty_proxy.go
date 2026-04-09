@@ -119,12 +119,12 @@ func (g *MCPGateway) ptyOutputPump(
 		}
 		return
 	}
-	if !isSandboxSDKStreamTimeout(err) {
+	if !isSandboxSDKRetryableStreamError(err) {
 		log.Warnf("[pty-proxy] pid=%d Start stream error: %v", pid, err)
 		b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
 		return
 	}
-	log.Debugf("[pty-proxy] pid=%d Start stream timed out, switching to ConnectToProcess", pid)
+	log.Debugf("[pty-proxy] pid=%d Start stream closed with retryable error, switching to ConnectToProcess: %v", pid, err)
 
 	// Phase 2: transparent reconnection via ConnectToProcess.
 	for {
@@ -136,8 +136,8 @@ func (g *MCPGateway) ptyOutputPump(
 
 		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
-			if isSandboxSDKStreamTimeout(err) {
-				log.Debugf("[pty-proxy] pid=%d connect timeout, reconnecting", pid)
+			if isSandboxSDKRetryableStreamError(err) {
+				log.Debugf("[pty-proxy] pid=%d connect retryable error, reconnecting: %v", pid, err)
 				continue
 			}
 			log.Warnf("[pty-proxy] pid=%d ConnectToProcess error: %v", pid, err)
@@ -147,8 +147,8 @@ func (g *MCPGateway) ptyOutputPump(
 
 		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
-			if isSandboxSDKStreamTimeout(err) {
-				log.Debugf("[pty-proxy] pid=%d stream timeout, reconnecting", pid)
+			if isSandboxSDKRetryableStreamError(err) {
+				log.Debugf("[pty-proxy] pid=%d stream retryable error, reconnecting: %v", pid, err)
 				continue
 			}
 			log.Warnf("[pty-proxy] pid=%d Wait error: %v", pid, err)
@@ -393,7 +393,7 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, p
 
 		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
-			if isSandboxSDKStreamTimeout(err) {
+			if isSandboxSDKRetryableStreamError(err) {
 				continue
 			}
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
@@ -405,7 +405,7 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, p
 
 		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
-			if isSandboxSDKStreamTimeout(err) {
+			if isSandboxSDKRetryableStreamError(err) {
 				continue
 			}
 			_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", err.Error())
@@ -440,17 +440,36 @@ func writePtySSEEvent(w http.ResponseWriter, evt ptyOutputEvent) {
 	}
 }
 
-// isSandboxSDKStreamTimeout detects the sandbox SDK's internal 30-second
-// stream timeout (spire.SecureHTTPTimeout applied via connectHTTPClient).
-// The underlying *api.TimeoutException is in an internal package so we
-// match on the error message instead.
-func isSandboxSDKStreamTimeout(err error) bool {
+// isSandboxSDKRetryableStreamError detects transient sandbox SDK stream
+// failures that should reconnect instead of terminating the PTY session.
+//
+// The SDK timeout type is internal, so we match on the error string. We also
+// treat EOF-style transport drops as retryable because long-lived PTY streams
+// can be interrupted by transient proxy/network issues while the process
+// itself remains alive.
+func isSandboxSDKRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "context deadline exceeded") &&
-		strings.Contains(msg, "exceeding 'Timeout'")
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "context deadline exceeded") &&
+		strings.Contains(msg, "exceeding 'timeout'") {
+		return true
+	}
+
+	retryableMarkers := []string{
+		"unexpected eof",
+		"transport is closing",
+		"connection reset by peer",
+		"client connection lost",
+		"stream terminated by rst_stream",
+	}
+	for _, marker := range retryableMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

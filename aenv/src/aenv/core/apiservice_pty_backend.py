@@ -27,8 +27,10 @@ class ApiServicePtyHandle:
     def __init__(self, pid: int):
         self._pid = pid
         self._exit_code: Optional[int] = None
+        self._stream_error: Optional[str] = None
         self._sse_task: Optional[asyncio.Task] = None
         self._on_pty: Optional[Callable[[bytes], None]] = None
+        self._on_state: Optional[Callable[[], None]] = None
         self._connected = asyncio.Event()
         self._disconnecting = False
         self._client: Optional[httpx.AsyncClient] = None
@@ -41,6 +43,10 @@ class ApiServicePtyHandle:
     @property
     def exit_code(self) -> Optional[int]:
         return self._exit_code
+
+    @property
+    def stream_error(self) -> Optional[str]:
+        return self._stream_error
 
     async def disconnect(self) -> None:
         self._disconnecting = True
@@ -122,6 +128,10 @@ class ApiServicePtyBackend:
             if handle._sse_task and not handle._sse_task.done():
                 handle._sse_task.cancel()
             raise
+        if handle.stream_error:
+            raise RuntimeError(
+                f"SSE output stream for pid={handle.pid} failed: {handle.stream_error}"
+            )
 
     async def _consume_sse(
         self,
@@ -132,6 +142,15 @@ class ApiServicePtyBackend:
         client: Optional[httpx.AsyncClient] = None
         stream_cm = None
         response: Optional[httpx.Response] = None
+
+        async def notify_state_change() -> None:
+            callback = handle._on_state
+            if callback is None:
+                return
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+
         try:
             client = httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
@@ -163,13 +182,19 @@ class ApiServicePtyBackend:
                         await result
                 if "end" in payload:
                     handle._exit_code = payload["end"].get("exit_code")
+                    await notify_state_change()
                     break
                 if "error" in payload:
+                    handle._stream_error = payload["error"]
                     logger.warning("SSE error event for pid=%d: %s", pid, payload["error"])
+                    await notify_state_change()
                     break
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if not handle._disconnecting and handle._stream_error is None:
+                handle._stream_error = str(exc)
+                await notify_state_change()
             if handle._disconnecting:
                 logger.debug(
                     "SSE consumer for pid=%d closed during disconnect", pid, exc_info=True
@@ -177,6 +202,13 @@ class ApiServicePtyBackend:
             else:
                 logger.exception("SSE consumer for pid=%d failed", pid)
         finally:
+            if (
+                not handle._disconnecting
+                and handle._exit_code is None
+                and handle._stream_error is None
+            ):
+                handle._stream_error = "pty output stream closed unexpectedly"
+                await notify_state_change()
             handle._response = None
             handle._client = None
             if stream_cm is not None:

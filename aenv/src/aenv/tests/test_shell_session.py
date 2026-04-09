@@ -22,7 +22,9 @@ class FakePtyHandle:
     def __init__(self, pid: int = 123):
         self.pid = pid
         self.exit_code: Optional[int] = None
+        self.stream_error: Optional[str] = None
         self._on_pty = None
+        self._on_state = None
         self.disconnect = AsyncMock()
 
 
@@ -168,6 +170,59 @@ class TestShellSession:
         assert await session.close() is True
         assert backend.kill_calls == [handle.pid]
         handle.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_send_fails_when_stream_is_broken(self):
+        handle = FakePtyHandle()
+        handle.stream_error = "internal: protocol error: unexpected EOF"
+        backend = FakePtyBackend(handle)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        with pytest.raises(ShellSessionError, match="output stream failed"):
+            await session.send("pwd")
+
+    @pytest.mark.asyncio
+    async def test_wait_fails_when_stream_breaks_mid_command(self):
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+        handle.stream_error = "internal: protocol error: unexpected EOF"
+        await session._on_handle_state_change()
+
+        with pytest.raises(ShellSessionError, match="before command completed"):
+            await session.wait(timeout=1.0)
 
     @pytest.mark.asyncio
     async def test_detach_does_not_kill_pty(self):

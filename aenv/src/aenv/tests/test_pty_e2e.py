@@ -110,6 +110,22 @@ async def _scenario_multiple_commands(env: Environment) -> None:
     _log("PASS")
 
 
+async def _scenario_many_commands_same_session(env: Environment) -> None:
+    """在同一 session 中连续执行多条命令，覆盖长时间复用 PTY 的场景。"""
+    _log("--- scenario: many_commands_same_session ---")
+
+    session = await env.create_shell_session()
+
+    for i in range(1, 26):
+        result = await session.run(f"printf 'cmd_%02d\\n' {i}", timeout=CMD_TIMEOUT)
+        _log(f"cmd_{i:02d} => exit_code={result.exit_code}  stdout={result.stdout.strip()!r}")
+        assert result.exit_code == 0
+        assert f"cmd_{i:02d}" in result.stdout
+
+    await session.close()
+    _log("PASS")
+
+
 async def _scenario_nonzero_exit_code(env: Environment) -> None:
     """验证非零 exit_code 的命令能正确返回。"""
     _log("--- scenario: nonzero_exit_code ---")
@@ -267,6 +283,7 @@ async def _scenario_multiple_sessions(env: Environment) -> None:
 _ALL_SCENARIOS = [
     _scenario_create_and_echo,
     _scenario_multiple_commands,
+    _scenario_many_commands_same_session,
     _scenario_nonzero_exit_code,
     _scenario_large_output,
     _scenario_resize,
@@ -348,6 +365,10 @@ async def test_pty_create_and_echo(aenv_env: Environment) -> None:
 
 async def test_pty_multiple_commands(aenv_env: Environment) -> None:
     await _scenario_multiple_commands(aenv_env)
+
+
+async def test_pty_many_commands_same_session(aenv_env: Environment) -> None:
+    await _scenario_many_commands_same_session(aenv_env)
 
 
 async def test_pty_nonzero_exit(aenv_env: Environment) -> None:
