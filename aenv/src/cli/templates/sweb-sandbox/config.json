@@ -3,7 +3,6 @@
   "description": "AEnv sandbox wrapper for a SWE-bench sweb.eval image",
   "version": "1.0.0",
   "tags": [
-    "sandbox",
     "swebench",
     "sweb"
   ],
