@@ -518,6 +518,10 @@ func isSandboxSDKRetryableStreamError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "eof" || strings.HasSuffix(trimmed, ": eof") {
+		return true
+	}
 	if strings.Contains(msg, "context deadline exceeded") &&
 		strings.Contains(msg, "exceeding 'timeout'") {
 		return true

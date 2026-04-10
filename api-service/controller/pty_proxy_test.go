@@ -22,6 +22,16 @@ func TestIsSandboxSDKRetryableStreamError(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "plain eof",
+			err:  errors.New("EOF"),
+			want: true,
+		},
+		{
+			name: "wrapped eof",
+			err:  errors.New("connect envd PTY stream: EOF"),
+			want: true,
+		},
+		{
 			name: "bad gateway",
 			err:  errors.New("HTTP status 502 Bad Gateway: upstream unavailable"),
 			want: true,

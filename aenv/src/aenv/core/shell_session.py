@@ -53,6 +53,9 @@ def _is_retryable_stream_error(message: Optional[str]) -> bool:
         return False
 
     lowered = message.lower()
+    trimmed = lowered.strip()
+    if trimmed == "eof" or trimmed.endswith(": eof"):
+        return True
     if "context deadline exceeded" in lowered and "timeout" in lowered:
         return True
 

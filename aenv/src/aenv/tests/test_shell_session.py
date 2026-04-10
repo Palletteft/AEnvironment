@@ -267,6 +267,38 @@ class TestShellSession:
         assert backend.sent_inputs[0][0] == handle.pid
 
     @pytest.mark.asyncio
+    async def test_send_reconnects_when_stream_break_is_plain_eof(self):
+        handle = FakePtyHandle()
+        handle.stream_error = "EOF"
+        backend = FakePtyBackend(handle)
+        replacement = FakePtyHandle(pid=handle.pid)
+        backend.connect_handles.append(replacement)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.connect_calls) == 1
+        assert backend.connect_calls[0]["pid"] == handle.pid
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == handle.pid
+
+    @pytest.mark.asyncio
     async def test_send_fails_when_stream_break_is_not_retryable(self):
         handle = FakePtyHandle()
         handle.stream_error = "permission denied"
