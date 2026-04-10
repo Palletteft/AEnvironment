@@ -122,11 +122,12 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 
 func TestSandboxRouteContextResolveRoute(t *testing.T) {
 	routeContext := &SandboxRouteContext{
-		SandboxID:   "sandbox-1",
-		Template:    "mcp-gateway",
-		McpURL:      "https://sandbox.example.com/mcp",
-		McpToken:    "mcp-token",
-		ServicePort: 8081,
+		SandboxID:     "sandbox-1",
+		Template:      "mcp-gateway",
+		McpURL:        "https://sandbox.example.com/mcp",
+		SecureBaseURL: "https://sandbox-router.tunnel.sgw.test.shopee.io",
+		McpToken:      "mcp-token",
+		ServicePort:   8081,
 		TunnelHeaders: map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
 			"X-Access-Token": "token-1",
@@ -156,6 +157,20 @@ func TestSandboxRouteContextResolveRoute(t *testing.T) {
 	}
 	if got := customRoute.Headers["X-Sandbox-Port"]; got != "8081" {
 		t.Fatalf("expected service port 8081 for custom MCP, got %q", got)
+	}
+
+	envdRoute, err := routeContext.ResolveEnvdPath("/process.Process/Connect")
+	if err != nil {
+		t.Fatalf("ResolveEnvdPath() returned error: %v", err)
+	}
+	if envdRoute.URL != "https://sandbox-router.tunnel.sgw.test.shopee.io/process.Process/Connect" {
+		t.Fatalf("expected envd URL on secure tunnel, got %q", envdRoute.URL)
+	}
+	if got := envdRoute.Headers["X-Sandbox-Port"]; got != "49983" {
+		t.Fatalf("expected envd port 49983, got %q", got)
+	}
+	if got := envdRoute.Headers["Authorization"]; got != "" {
+		t.Fatalf("expected no MCP bearer token on envd route, got %q", got)
 	}
 }
 

@@ -204,7 +204,7 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 	return &SandboxRegistry{
 		instances:        make(map[string]*sandboxEntry),
 		store:            store,
-		connectionConfig: connConfig,
+		connectionConfig: sandbox.FillDefaultConnectionConfig(connConfig),
 		readinessProbe:   WaitForSandboxReadyWithPollInterval,
 	}
 }
@@ -387,6 +387,7 @@ func (r *SandboxRegistry) GetRouteContext(sandboxID string) *SandboxRouteContext
 			SandboxID:     sandboxID,
 			Template:      entry.template,
 			McpURL:        entry.mcpURL,
+			SecureBaseURL: normalizeSandboxRouteBaseURL(r.connectionConfig.TunnelSecureDomain),
 			McpToken:      entry.mcpToken,
 			ServicePort:   entry.servicePort,
 			TunnelHeaders: cloneHeaders(entry.tunnelHeaders),

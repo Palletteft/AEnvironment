@@ -37,6 +37,7 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *Sa
 	if apiURL != "" {
 		config.APIURL = apiURL
 	}
+	config = sandbox.FillDefaultConnectionConfig(config)
 
 	svc := &SandboxEnvInstanceService{
 		connectionConfig: config,
