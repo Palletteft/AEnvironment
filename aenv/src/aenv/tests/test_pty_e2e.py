@@ -40,6 +40,7 @@ ENV_NAME = os.getenv("ENV_NAME", "endless-terminals-003d339f")
 ENV_INSTANCE_ID: Optional[str] = os.getenv("ENV_INSTANCE_ID") or None
 ENV_DATASOURCE = os.getenv("ENV_DATASOURCE", "")
 CMD_TIMEOUT = float(os.getenv("PTY_TEST_TIMEOUT", "30"))
+IDLE_SECONDS = float(os.getenv("PTY_IDLE_SECONDS", "40"))
 
 _E2E_ENABLED = os.getenv("PTY_E2E", "1") == "1"
 pytestmark = [
@@ -121,6 +122,35 @@ async def _scenario_many_commands_same_session(env: Environment) -> None:
         _log(f"cmd_{i:02d} => exit_code={result.exit_code}  stdout={result.stdout.strip()!r}")
         assert result.exit_code == 0
         assert f"cmd_{i:02d}" in result.stdout
+
+    await session.close()
+    _log("PASS")
+
+
+async def _scenario_idle_then_command(env: Environment) -> None:
+    """先执行一条命令，idle 一段时间后再执行，覆盖流断开后的重连路径。"""
+    _log("--- scenario: idle_then_command ---")
+
+    session = await env.create_shell_session()
+
+    r1 = await session.run("ls", timeout=CMD_TIMEOUT)
+    _log(f"first ls => exit_code={r1.exit_code}  stdout_len={len(r1.stdout)}")
+    assert r1.exit_code == 0
+
+    _log(
+        f"idling for {IDLE_SECONDS:.0f}s before next command"
+        f"  stream_error={getattr(session._handle, 'stream_error', None)!r}"
+    )
+    await asyncio.sleep(IDLE_SECONDS)
+    _log(
+        "idle finished"
+        f"  stream_error={getattr(session._handle, 'stream_error', None)!r}"
+    )
+
+    r2 = await session.run("ls", timeout=CMD_TIMEOUT)
+    _log(f"second ls => exit_code={r2.exit_code}  stdout_len={len(r2.stdout)}")
+    assert r2.exit_code == 0
+    assert r2.stdout, "expected second ls to produce output"
 
     await session.close()
     _log("PASS")
@@ -284,6 +314,7 @@ _ALL_SCENARIOS = [
     _scenario_create_and_echo,
     _scenario_multiple_commands,
     _scenario_many_commands_same_session,
+    _scenario_idle_then_command,
     _scenario_nonzero_exit_code,
     _scenario_large_output,
     _scenario_resize,
@@ -369,6 +400,10 @@ async def test_pty_multiple_commands(aenv_env: Environment) -> None:
 
 async def test_pty_many_commands_same_session(aenv_env: Environment) -> None:
     await _scenario_many_commands_same_session(aenv_env)
+
+
+async def test_pty_idle_then_command(aenv_env: Environment) -> None:
+    await _scenario_idle_then_command(aenv_env)
 
 
 async def test_pty_nonzero_exit(aenv_env: Environment) -> None:

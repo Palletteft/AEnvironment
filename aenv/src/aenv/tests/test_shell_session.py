@@ -35,6 +35,9 @@ class FakePtyBackend:
     def __init__(self, handle: FakePtyHandle):
         self.handle = handle
         self.connect_handles: list[FakePtyHandle] = []
+        self.create_handles: list[FakePtyHandle] = []
+        self.connect_errors: list[Exception] = []
+        self.send_errors: list[Exception] = []
         self.sent_inputs: list[tuple[int, bytes]] = []
         self.resize_calls: list[tuple[int, PtySize]] = []
         self.kill_calls: list[int] = []
@@ -45,15 +48,21 @@ class FakePtyBackend:
         self.create_calls.append(
             {"size": size, "on_data": on_data, "user": user, "cwd": cwd}
         )
+        if self.create_handles:
+            return self.create_handles.pop(0)
         return self.handle
 
     async def connect_pty(self, pid, on_data):
         self.connect_calls.append({"pid": pid, "on_data": on_data})
+        if self.connect_errors:
+            raise self.connect_errors.pop(0)
         if self.connect_handles:
             return self.connect_handles.pop(0)
         return self.handle
 
     async def send_pty_input(self, pid, data):
+        if self.send_errors:
+            raise self.send_errors.pop(0)
         self.sent_inputs.append((pid, data))
 
     async def resize_pty(self, pid, size):
@@ -299,6 +308,37 @@ class TestShellSession:
         assert backend.sent_inputs[0][0] == handle.pid
 
     @pytest.mark.asyncio
+    async def test_send_reconnects_when_stream_break_is_read_error(self):
+        handle = FakePtyHandle()
+        handle.stream_error = "ReadError"
+        backend = FakePtyBackend(handle)
+        replacement = FakePtyHandle(pid=handle.pid)
+        backend.connect_handles.append(replacement)
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.connect_calls) == 1
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == handle.pid
+
+    @pytest.mark.asyncio
     async def test_send_fails_when_stream_break_is_not_retryable(self):
         handle = FakePtyHandle()
         handle.stream_error = "permission denied"
@@ -391,6 +431,90 @@ class TestShellSession:
 
         with pytest.raises(ShellSessionError, match="before command completed"):
             await session.wait(timeout=1.0)
+
+    @pytest.mark.asyncio
+    async def test_send_restarts_shell_when_reconnect_reports_pid_not_found(
+        self, monkeypatch
+    ):
+        handle = FakePtyHandle()
+        handle.stream_error = "EOF"
+        backend = FakePtyBackend(handle)
+        backend.connect_errors.append(RuntimeError("process with pid 123 not found"))
+        replacement = FakePtyHandle(pid=456)
+        backend.create_handles.append(replacement)
+
+        async def fake_bootstrap(self):
+            return None
+
+        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
+
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="/tmp",
+                cols=80,
+                rows=24,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.connect_calls) == 1
+        assert len(backend.create_calls) == 1
+        assert backend.create_calls[0]["cwd"] == "/tmp"
+        assert session.pid == 456
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == 456
+
+    @pytest.mark.asyncio
+    async def test_send_restarts_shell_when_send_input_reports_pid_not_found(
+        self, monkeypatch
+    ):
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        backend.send_errors.append(RuntimeError("process with pid 123 not found"))
+        replacement = FakePtyHandle(pid=789)
+        backend.create_handles.append(replacement)
+
+        async def fake_bootstrap(self):
+            return None
+
+        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
+
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="/workspace",
+                cols=100,
+                rows=30,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.create_calls) == 1
+        assert backend.create_calls[0]["cwd"] == "/workspace"
+        assert session.pid == 789
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == 789
 
     @pytest.mark.asyncio
     async def test_detach_does_not_kill_pty(self):

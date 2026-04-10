@@ -299,6 +299,7 @@ func openEnvdPtyStartStream(
 	if cwd != "" {
 		process.Cwd = &cwd
 	}
+	stdin := true
 
 	body, err := envdEnvelopeJSON(&envdStartRequest{
 		Process: process,
@@ -308,6 +309,7 @@ func openEnvdPtyStartStream(
 				Rows: rows,
 			},
 		},
+		Stdin: &stdin,
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("encode envd start request: %w", err)

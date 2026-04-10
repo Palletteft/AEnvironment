@@ -539,6 +539,12 @@ func isSandboxSDKRetryableStreamError(err error) bool {
 		"connection reset by peer",
 		"client connection lost",
 		"stream terminated by rst_stream",
+		"deadline_exceeded",
+		"canceled",
+		"i/o timeout",
+		"broken pipe",
+		"peer closed connection",
+		"server disconnected",
 	}
 	for _, marker := range retryableMarkers {
 		if strings.Contains(msg, marker) {

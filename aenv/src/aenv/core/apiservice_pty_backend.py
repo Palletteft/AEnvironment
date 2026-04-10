@@ -21,6 +21,14 @@ from aenv.core.pty_protocol import PtyBackend, PtyHandle, PtySize
 logger = logging.getLogger("aenv.pty")
 
 
+def _exception_message(exc: Exception) -> str:
+    cls_name = exc.__class__.__name__
+    message = str(exc).strip()
+    if message:
+        return f"{cls_name}: {message}"
+    return cls_name
+
+
 class ApiServicePtyHandle:
     """Handle for a PTY session managed through api-service."""
 
@@ -193,7 +201,7 @@ class ApiServicePtyBackend:
             raise
         except Exception as exc:
             if not handle._disconnecting and handle._stream_error is None:
-                handle._stream_error = str(exc)
+                handle._stream_error = _exception_message(exc)
                 await notify_state_change()
             if handle._disconnecting:
                 logger.debug(

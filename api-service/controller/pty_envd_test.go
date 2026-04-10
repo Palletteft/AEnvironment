@@ -2,12 +2,16 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"api-service/service"
 )
 
 func testEnvdEnvelope(t *testing.T, flags uint8, payload any) []byte {
@@ -123,5 +127,60 @@ func TestEnvdWireErrorToError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "upstream unavailable") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestOpenEnvdPtyStartStreamSetsStdin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Connect-Protocol-Version"); got != envdProtocolVersion {
+			t.Fatalf("expected Connect-Protocol-Version %q, got %q", envdProtocolVersion, got)
+		}
+
+		flags, payload, err := readEnvdEnvelope(r.Body)
+		if err != nil {
+			t.Fatalf("readEnvdEnvelope() failed: %v", err)
+		}
+		if flags != 0 {
+			t.Fatalf("expected uncompressed envelope, got flags=%d", flags)
+		}
+
+		var req envdStartRequest
+		if err := json.Unmarshal(payload, &req); err != nil {
+			t.Fatalf("json.Unmarshal() failed: %v", err)
+		}
+		if req.Stdin == nil {
+			t.Fatal("expected stdin flag to be set")
+		}
+		if !*req.Stdin {
+			t.Fatal("expected stdin flag to be true")
+		}
+
+		body := testEnvdEnvelope(t, 0, envdStreamMessage{
+			Event: &envdProcessEvent{
+				Start: &envdStartEvent{PID: 91},
+			},
+		})
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(body); err != nil {
+			t.Fatalf("w.Write() failed: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	stream, pid, err := openEnvdPtyStartStream(
+		context.Background(),
+		&service.SandboxResolvedRoute{URL: server.URL},
+		"user",
+		"/tmp",
+		120,
+		40,
+	)
+	if err != nil {
+		t.Fatalf("openEnvdPtyStartStream() returned error: %v", err)
+	}
+	defer stream.close()
+
+	if pid != 91 {
+		t.Fatalf("expected pid 91, got %d", pid)
 	}
 }
