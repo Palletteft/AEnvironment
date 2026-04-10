@@ -12,7 +12,6 @@ import (
 
 	"api-service/constants"
 	log "api-service/logger"
-	"api-service/service"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	"github.com/gin-gonic/gin"
@@ -97,9 +96,9 @@ func (b *ptyBroadcaster) shutdown() {
 
 func (g *MCPGateway) ptyOutputPump(
 	ctx context.Context,
-	instanceID string,
+	sb sandbox.Sandbox,
 	pid uint32,
-	startStream *envdPtyStream,
+	startHandle *sandbox.CommandHandle,
 	b *ptyBroadcaster,
 	key string,
 ) {
@@ -113,22 +112,11 @@ func (g *MCPGateway) ptyOutputPump(
 		b.broadcast(ptyOutputEvent{eventType: "stderr", data: stderr})
 	}
 
-	routeContext := g.sandboxRegistry.GetRouteContext(instanceID)
-	if routeContext == nil {
-		startStream.close()
-		b.broadcast(ptyOutputEvent{eventType: "error", data: "sandbox route context not found: " + instanceID})
-		return
-	}
-	connectRoute, err := resolveEnvdRoute(routeContext, "/process.Process/Connect")
-	if err != nil {
-		startStream.close()
-		b.broadcast(ptyOutputEvent{eventType: "error", data: "failed to resolve envd route: " + err.Error()})
-		return
-	}
-
-	// Phase 1: drain the envd Start stream returned by CreatePty.
-	result, err := waitEnvdPtyStream(startStream, onStdout, onStderr, nil)
-	startStream.close()
+	// Phase 1: drain the Start stream returned by CreatePty.
+	// Because we used context.Background() for CreatePty, this stream stays
+	// alive for the full SDK timeout (~30 s) rather than dying when the HTTP
+	// handler returns.
+	result, err := startHandle.Wait(onStdout, onStderr)
 	if err == nil {
 		if result != nil {
 			b.broadcast(ptyOutputEvent{eventType: "end", exitCode: result.ExitCode})
@@ -140,9 +128,9 @@ func (g *MCPGateway) ptyOutputPump(
 		b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
 		return
 	}
-	log.Debugf("[pty-proxy] pid=%d Start stream closed with retryable error, switching to envd Connect: %v", pid, err)
+	log.Debugf("[pty-proxy] pid=%d Start stream closed with retryable error, switching to ConnectToProcess: %v", pid, err)
 
-	// Phase 2: transparent reconnection via envd Connect.
+	// Phase 2: transparent reconnection via ConnectToProcess.
 	for {
 		select {
 		case <-ctx.Done():
@@ -150,22 +138,21 @@ func (g *MCPGateway) ptyOutputPump(
 		default:
 		}
 
-		stream, err := openEnvdPtyConnectStream(ctx, connectRoute, pid)
+		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
-				log.Debugf("[pty-proxy] pid=%d envd connect retryable error, reconnecting: %v", pid, err)
+				log.Debugf("[pty-proxy] pid=%d connect retryable error, reconnecting: %v", pid, err)
 				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
 					return
 				}
 				continue
 			}
-			log.Warnf("[pty-proxy] pid=%d envd Connect error: %v", pid, err)
+			log.Warnf("[pty-proxy] pid=%d ConnectToProcess error: %v", pid, err)
 			b.broadcast(ptyOutputEvent{eventType: "error", data: err.Error()})
 			return
 		}
 
-		result, err := waitEnvdPtyStream(stream, onStdout, onStderr, nil)
-		stream.close()
+		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
 				log.Debugf("[pty-proxy] pid=%d stream retryable error, reconnecting: %v", pid, err)
@@ -260,15 +247,8 @@ type ptyCreateRequest struct {
 }
 
 func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
-	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
-	if instanceID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing " + constants.HeaderEnvInstanceID + " header"})
-		return
-	}
-
-	routeContext := g.sandboxRegistry.GetRouteContext(instanceID)
-	if routeContext == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox route context not found: " + instanceID})
+	sb := g.getSandboxForPty(c)
+	if sb == nil {
 		return
 	}
 
@@ -285,37 +265,29 @@ func (g *MCPGateway) handlePtyCreate(c *gin.Context) {
 		req.Rows = 24
 	}
 
-	startRoute, err := resolveEnvdRoute(routeContext, "/process.Process/Start")
-	if err != nil {
-		log.Errorf("[pty-proxy] resolve envd CreatePty route failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resolve envd route: " + err.Error()})
-		return
-	}
-
-	// Use a detached context so the envd Start stream outlives this HTTP
+	// Use a detached context so the Start gRPC stream outlives this HTTP
 	// handler. c.Request.Context() is cancelled when the handler returns,
 	// which would immediately kill the stream and lose all PTY output.
-	pumpCtx, pumpCancel := context.WithCancel(context.Background())
-	startStream, pid, err := openEnvdPtyStartStream(
-		pumpCtx,
-		startRoute,
-		req.User,
-		req.Cwd,
-		req.Cols,
-		req.Rows,
+	handle, err := sb.Commands().CreatePty(
+		context.Background(),
+		sandbox.PtySize{Rows: req.Rows, Cols: req.Cols},
+		sandbox.CommandCreatePtyOpts{User: req.User, Cwd: req.Cwd},
 	)
 	if err != nil {
-		pumpCancel()
-		log.Errorf("[pty-proxy] CreatePty via envd failed: %v", err)
+		log.Errorf("[pty-proxy] CreatePty failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create pty: " + err.Error()})
 		return
 	}
 
+	pid := handle.PID
+	instanceID := c.GetHeader(constants.HeaderEnvInstanceID)
 	key := fmt.Sprintf("%s:%d", instanceID, pid)
+
+	pumpCtx, pumpCancel := context.WithCancel(context.Background())
 	broadcaster := newPtyBroadcaster(pumpCancel)
 	g.ptyBroadcasters.Store(key, broadcaster)
 
-	go g.ptyOutputPump(pumpCtx, instanceID, pid, startStream, broadcaster, key)
+	go g.ptyOutputPump(pumpCtx, sb, pid, handle, broadcaster, key)
 
 	log.Infof("[pty-proxy] created pty pid=%d for instance=%s", pid, instanceID)
 	c.JSON(http.StatusOK, gin.H{"pid": pid})
@@ -351,12 +323,12 @@ func (g *MCPGateway) handlePtyOutput(c *gin.Context) {
 	}
 
 	// Fallback: PTY was created on another node, or pump already stopped.
-	routeContext := g.sandboxRegistry.GetRouteContext(instanceID)
-	if routeContext == nil {
+	sb := g.sandboxRegistry.GetSandbox(instanceID)
+	if sb == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox instance not found: " + instanceID})
 		return
 	}
-	g.handlePtyOutputDirect(c, routeContext, pid)
+	g.handlePtyOutputDirect(c, sb, pid)
 }
 
 func (g *MCPGateway) streamPtyEventsSSE(c *gin.Context, ch <-chan ptyOutputEvent) {
@@ -399,9 +371,9 @@ func (g *MCPGateway) streamPtyEventsSSE(c *gin.Context, ch <-chan ptyOutputEvent
 }
 
 // handlePtyOutputDirect is the fallback for distributed deployments where the
-// PTY was created on a different api-service node. It connects to envd
-// directly and keeps the stream alive with a shorter keepalive interval.
-func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, routeContext *service.SandboxRouteContext, pid uint32) {
+// PTY was created on a different api-service node. It uses ConnectToProcess
+// directly with a reconnection loop.
+func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, sb sandbox.Sandbox, pid uint32) {
 	c.Header(HeaderContentType, ContentTypeSSE)
 	c.Header(HeaderCacheControl, "no-cache")
 	c.Header(HeaderConnection, "keep-alive")
@@ -411,15 +383,6 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, routeContext *service
 	flusher, hasFlusher := c.Writer.(http.Flusher)
 	if hasFlusher {
 		flusher.Flush()
-	}
-
-	connectRoute, err := resolveEnvdRoute(routeContext, "/process.Process/Connect")
-	if err != nil {
-		_, _ = fmt.Fprintf(c.Writer, "data: {\"error\":\"%s\"}\n\n", "failed to resolve envd route: "+err.Error())
-		if hasFlusher {
-			flusher.Flush()
-		}
-		return
 	}
 
 	onStdout := func(stdout string) {
@@ -445,7 +408,7 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, routeContext *service
 		default:
 		}
 
-		stream, err := openEnvdPtyConnectStream(ctx, connectRoute, pid)
+		handle, err := sb.Commands().ConnectToProcess(ctx, pid)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
 				if !sleepWithContext(ctx, ptyRetryBaseDelay) {
@@ -460,13 +423,7 @@ func (g *MCPGateway) handlePtyOutputDirect(c *gin.Context, routeContext *service
 			return
 		}
 
-		result, err := waitEnvdPtyStream(stream, onStdout, onStderr, func() {
-			_, _ = fmt.Fprint(c.Writer, ": keepalive\n\n")
-			if hasFlusher {
-				flusher.Flush()
-			}
-		})
-		stream.close()
+		result, err := handle.Wait(onStdout, onStderr)
 		if err != nil {
 			if isSandboxSDKRetryableStreamError(err) {
 				if !sleepWithContext(ctx, ptyRetryBaseDelay) {

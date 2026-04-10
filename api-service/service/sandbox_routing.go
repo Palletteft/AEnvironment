@@ -54,21 +54,6 @@ func (c *SandboxRouteContext) ResolvePath(path string) (*SandboxResolvedRoute, e
 	return c.resolve(path, port)
 }
 
-func (c *SandboxRouteContext) ResolveEnvdPath(path string) (*SandboxResolvedRoute, error) {
-	targetURL, err := sandboxURLWithPath(c.McpURL, path)
-	if err != nil {
-		return nil, err
-	}
-
-	headers := cloneHeaders(c.TunnelHeaders)
-	headers["X-Sandbox-Port"] = fmt.Sprintf("%d", sandbox.DefaultEnvdPort)
-
-	return &SandboxResolvedRoute{
-		URL:     targetURL,
-		Headers: headers,
-	}, nil
-}
-
 func (c *SandboxRouteContext) servicePort() int {
 	return normalizeSandboxServicePort(c.ServicePort)
 }
