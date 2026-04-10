@@ -88,6 +88,64 @@ class TestShellSessionState:
 
 class TestShellSession:
     @pytest.mark.asyncio
+    async def test_create_bootstraps_shell(self, monkeypatch):
+        env = SimpleNamespace(
+            env_name="demo@1.0.0",
+            _instance=SimpleNamespace(id="sbx-1"),
+        )
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        called = False
+
+        async def fake_bootstrap(self):
+            nonlocal called
+            called = True
+
+        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
+
+        session = await ShellSession.create(
+            env,
+            backend,
+            user="user",
+            cwd="/tmp",
+            cols=80,
+            rows=24,
+        )
+
+        assert called is True
+        assert session.pid == handle.pid
+        assert backend.create_calls[0]["cwd"] == "/tmp"
+        assert backend.kill_calls == []
+        handle.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_create_cleans_up_when_bootstrap_fails(self, monkeypatch):
+        env = SimpleNamespace(
+            env_name="demo@1.0.0",
+            _instance=SimpleNamespace(id="sbx-1"),
+        )
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+
+        async def fail_bootstrap(self):
+            raise ShellSessionError("bootstrap failed")
+
+        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fail_bootstrap)
+
+        with pytest.raises(ShellSessionError, match="bootstrap failed"):
+            await ShellSession.create(
+                env,
+                backend,
+                user="user",
+                cwd="",
+                cols=80,
+                rows=24,
+            )
+
+        assert backend.kill_calls == [handle.pid]
+        handle.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_send_and_wait(self):
         env = object()
         handle = FakePtyHandle()

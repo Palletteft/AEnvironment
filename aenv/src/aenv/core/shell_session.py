@@ -10,6 +10,7 @@ import base64
 import json
 import re
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Optional
 
@@ -38,6 +39,12 @@ RETRYABLE_STREAM_MARKERS = (
     "client connection lost",
     "stream terminated by rst_stream",
     "pty output stream closed unexpectedly",
+)
+SHELL_BOOTSTRAP_COMMAND = (
+    "unset PROMPT_COMMAND; "
+    "export PS0='' PS1='' PS2='' PS4=''; "
+    "bind 'set enable-bracketed-paste off' >/dev/null 2>&1 || true; "
+    "stty -echo"
 )
 
 
@@ -162,6 +169,14 @@ class ShellSession:
         session._bind_handle(handle)
         for chunk in buffered_data:
             await session._on_pty_data(chunk)
+        try:
+            await session._bootstrap_shell()
+        except Exception:
+            with suppress(Exception):
+                await backend.kill_pty(handle.pid)
+            with suppress(Exception):
+                await handle.disconnect()
+            raise
         return session
 
     @classmethod
@@ -342,6 +357,18 @@ class ShellSession:
 
         self._state.cols = cols
         self._state.rows = rows
+
+    async def _bootstrap_shell(self) -> None:
+        try:
+            await self.send(SHELL_BOOTSTRAP_COMMAND)
+            await self.wait(timeout=5.0)
+        except Exception as exc:
+            raise ShellSessionError(
+                f"Failed to initialize shell session '{self.pid}': {exc}"
+            ) from exc
+        finally:
+            self._buffer.clear()
+            self._data_event.clear()
 
     def _bind_handle(self, handle: PtyHandle) -> None:
         self._handle = handle
