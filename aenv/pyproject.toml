@@ -66,8 +66,21 @@ Homepage = "https://github.com/inclusionAI/AEnvironment"
 Repository = "https://github.com/inclusionAI/AEnvironment"
 Documentation = "https://inclusionai.github.io/AEnvironment"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = [
+    "aenv",
+    "aenv.client",
+    "aenv.core",
+    "aenv.server",
+    "cli",
+    "cli.client",
+    "cli.cmds",
+    "cli.extends.artifacts",
+    "cli.extends.storage",
+    "cli.utils",
+    "cli.utils.common",
+    "cli.utils.mcp",
+]
 
 [tool.setuptools.package-dir]
 "" = "src"
