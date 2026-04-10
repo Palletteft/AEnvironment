@@ -73,6 +73,40 @@ class FakePtyBackend:
         return True
 
 
+class TestRaiseForStatus:
+    """Tests for apiservice_pty_backend._raise_for_status."""
+
+    def test_noop_on_success(self):
+        import httpx
+        from aenv.core.apiservice_pty_backend import _raise_for_status
+
+        req = httpx.Request("POST", "http://test/pty/1/input")
+        resp = httpx.Response(200, request=req, json={"ok": True})
+        _raise_for_status(resp)
+
+    def test_includes_json_error_detail(self):
+        import httpx
+        from aenv.core.apiservice_pty_backend import _raise_for_status
+
+        req = httpx.Request("POST", "http://test/pty/83/input")
+        resp = httpx.Response(
+            500,
+            request=req,
+            json={"error": "failed to send pty input: not_found: process with pid 83 not found"},
+        )
+        with pytest.raises(httpx.HTTPStatusError, match="process with pid 83 not found"):
+            _raise_for_status(resp)
+
+    def test_falls_back_to_raise_for_status(self):
+        import httpx
+        from aenv.core.apiservice_pty_backend import _raise_for_status
+
+        req = httpx.Request("POST", "http://test/pty/83/input")
+        resp = httpx.Response(500, request=req, text="something went wrong")
+        with pytest.raises(httpx.HTTPStatusError):
+            _raise_for_status(resp)
+
+
 class TestShellSessionState:
     def test_token_round_trip(self):
         state = ShellSessionState(
@@ -474,6 +508,60 @@ class TestShellSession:
         assert session._handle is replacement
         handle.disconnect.assert_awaited_once()
         assert backend.sent_inputs[0][0] == 456
+
+    @pytest.mark.asyncio
+    async def test_send_restarts_shell_when_send_input_returns_http_500_with_pid_error(
+        self, monkeypatch
+    ):
+        """Reproduces the real-world scenario: api-service returns HTTP 500 with
+        JSON body {"error": "failed to send pty input: not_found: process with pid 83 not found"}.
+        _raise_for_status embeds the detail into the exception message so the
+        restartable check can match "process with pid" + "not found"."""
+        import httpx
+
+        handle = FakePtyHandle()
+        backend = FakePtyBackend(handle)
+        mock_request = httpx.Request("POST", f"http://test/pty/{handle.pid}/input")
+        mock_response = httpx.Response(500, request=mock_request)
+        backend.send_errors.append(
+            httpx.HTTPStatusError(
+                "HTTP 500: failed to send pty input: not_found: process with pid 123 not found",
+                request=mock_request,
+                response=mock_response,
+            )
+        )
+        replacement = FakePtyHandle(pid=789)
+        backend.create_handles.append(replacement)
+
+        async def fake_bootstrap(self):
+            return None
+
+        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
+
+        session = ShellSession(
+            object(),
+            ShellSessionState(
+                env_name="demo@1.0.0",
+                instance_id="sbx-1",
+                sandbox_id="sbx-1",
+                pty_pid=handle.pid,
+                user="user",
+                cwd="/workspace",
+                cols=100,
+                rows=30,
+            ),
+            backend,
+            handle,
+        )
+        session._bind_handle(handle)
+
+        await session.send("pwd")
+
+        assert len(backend.create_calls) == 1
+        assert session.pid == 789
+        assert session._handle is replacement
+        handle.disconnect.assert_awaited_once()
+        assert backend.sent_inputs[0][0] == 789
 
     @pytest.mark.asyncio
     async def test_send_restarts_shell_when_send_input_reports_pid_not_found(

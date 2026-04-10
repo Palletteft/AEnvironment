@@ -29,6 +29,25 @@ def _exception_message(exc: Exception) -> str:
     return cls_name
 
 
+def _raise_for_status(resp: httpx.Response) -> None:
+    """Like resp.raise_for_status() but includes the JSON error body if present."""
+    if not resp.is_error:
+        return
+    detail = ""
+    try:
+        body = resp.json()
+        detail = body.get("error", "")
+    except Exception:
+        pass
+    if detail:
+        raise httpx.HTTPStatusError(
+            f"HTTP {resp.status_code}: {detail}",
+            request=resp.request,
+            response=resp,
+        )
+    resp.raise_for_status()
+
+
 class ApiServicePtyHandle:
     """Handle for a PTY session managed through api-service."""
 
@@ -105,7 +124,7 @@ class ApiServicePtyBackend:
                 },
                 headers=self._headers,
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
             pid = resp.json()["pid"]
 
         handle = ApiServicePtyHandle(pid)
@@ -171,7 +190,7 @@ class ApiServicePtyBackend:
             )
             response = await stream_cm.__aenter__()
             handle._response = response
-            response.raise_for_status()
+            _raise_for_status(response)
             handle._connected.set()
             logger.debug("SSE output stream connected for pid=%d", pid)
             async for line in response.aiter_lines():
@@ -234,7 +253,7 @@ class ApiServicePtyBackend:
                 json={"data": base64.b64encode(data).decode("ascii")},
                 headers=self._headers,
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
 
     async def resize_pty(self, pid: int, size: PtySize) -> None:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -243,7 +262,7 @@ class ApiServicePtyBackend:
                 json={"cols": size.cols, "rows": size.rows},
                 headers=self._headers,
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
 
     async def kill_pty(self, pid: int) -> bool:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -251,5 +270,5 @@ class ApiServicePtyBackend:
                 f"{self._base_url}/pty/{pid}",
                 headers=self._headers,
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
             return resp.json().get("killed", False)
