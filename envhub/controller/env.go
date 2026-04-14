@@ -31,7 +31,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"envhub/middleware"
 	"envhub/models"
 	"envhub/service"
 )
@@ -79,12 +78,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 	// Create environment
 	r.POST("/env", ctrl.CreateEnv)
 
-	// Pipeline code browser (requires SSO login or X-Api-Key)
-	pipelineGroup := r.Group("/pipeline", middleware.AuthMiddleware())
-	{
-		pipelineGroup.GET("/tree", ctrl.GetPipelineTree)
-		pipelineGroup.GET("/file", ctrl.GetPipelineFile)
-	}
+	// Pipeline code browser is public, mirroring the dataset code browser UX.
+	r.GET("/pipeline/tree", ctrl.GetPipelineTree)
+	r.GET("/pipeline/file", ctrl.GetPipelineFile)
 
 	envGroup := r.Group("/env")
 	{
