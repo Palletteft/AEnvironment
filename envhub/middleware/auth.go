@@ -22,19 +22,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 
 	"github.com/gin-gonic/gin"
 
 	"envhub/config"
+	"envhub/utils/common"
 )
-
-func compassBaseURL() string {
-	if v := os.Getenv("COMPASS_BASE_URL"); v != "" {
-		return v
-	}
-	return "https://compass.llm.test.shopee.io"
-}
 
 // AuthMiddleware validates the request against Compass SSO by forwarding
 // Cookie and Authorization headers to /api/v1/auth/info.
@@ -47,7 +40,7 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		authURL := fmt.Sprintf("%s/api/v1/auth/info", compassBaseURL())
+		authURL := fmt.Sprintf("%s/api/v1/auth/info", common.CompassBaseURL())
 
 		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, authURL, nil)
 		if err != nil {

@@ -5,6 +5,11 @@ import (
 	"strconv"
 )
 
+const (
+	compassBaseURLLive = "https://compass.llm.shopee.io"
+	compassBaseURLTest = "https://compass.llm.test.shopee.io"
+)
+
 func ParseInt64(number string) int64 {
 	n, _ := strconv.ParseInt(number, 10, 64)
 	return n
@@ -62,6 +67,16 @@ func IsInLive() bool {
 
 func IsInLiveish() bool {
 	return Env() == "liveish"
+}
+
+func CompassBaseURL() string {
+	if v := os.Getenv("COMPASS_BASE_URL"); v != "" {
+		return v
+	}
+	if IsInLive() {
+		return compassBaseURLLive
+	}
+	return compassBaseURLTest
 }
 
 func GetServiceName() string {

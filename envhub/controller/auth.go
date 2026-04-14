@@ -22,19 +22,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 
 	"github.com/gin-gonic/gin"
 
 	"envhub/models"
+	"envhub/utils/common"
 )
-
-func compassBaseURL() string {
-	if v := os.Getenv("COMPASS_BASE_URL"); v != "" {
-		return v
-	}
-	return "https://compass.llm.test.shopee.io"
-}
 
 // RegisterAuthRoutes registers CLI auth helper routes (no auth middleware).
 func RegisterAuthRoutes(r *gin.Engine) {
@@ -66,7 +59,7 @@ func CliCallback(c *gin.Context) {
 	if cookie == "" {
 		loginURL := fmt.Sprintf(
 			"%s/auth/login?callback=%s",
-			compassBaseURL(),
+			common.CompassBaseURL(),
 			c.Request.URL.String(),
 		)
 		c.Redirect(http.StatusFound, loginURL)
@@ -136,7 +129,7 @@ func usernameFromRequest(c *gin.Context) string {
 
 // verifyCompassCookie validates the cookie against Compass and returns (username, ok).
 func verifyCompassCookie(c *gin.Context, cookie string) (string, bool) {
-	authURL := fmt.Sprintf("%s/api/v1/auth/info", compassBaseURL())
+	authURL := fmt.Sprintf("%s/api/v1/auth/info", common.CompassBaseURL())
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, authURL, nil)
 	if err != nil {
 		return "", false
@@ -151,7 +144,6 @@ func verifyCompassCookie(c *gin.Context, cookie string) (string, bool) {
 
 	return parseCompassUsername(resp.Body)
 }
-
 
 func parseCompassUsername(r io.Reader) (string, bool) {
 	body, err := io.ReadAll(r)
