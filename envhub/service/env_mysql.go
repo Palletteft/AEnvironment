@@ -183,7 +183,10 @@ func (s *MySQLEnvStorage) Get(ctx context.Context, key string) (*models.Env, int
 
 	var entity dao.EnvEnvironment
 	database := db.Client.GetReadDB(ctx)
-	if err := database.Where("name = ? AND version = ?", name, version).First(&entity).Error; err != nil {
+	schema := currentEnvTableSchema()
+	if err := schema.entityQuery(database).
+		Where(fmt.Sprintf("%s = ? AND %s = ?", schema.Name, schema.Version), name, version).
+		Take(&entity).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, 0, fmt.Errorf("%w: %s", ErrEnvNotFound, key)
 		}
@@ -205,7 +208,8 @@ func (s *MySQLEnvStorage) Create(ctx context.Context, key string, env *models.En
 	}
 
 	database := db.Client.GetWriteDB(ctx)
-	if err := database.Create(entity).Error; err != nil {
+	schema := currentEnvTableSchema()
+	if err := database.Table("env_environment").Create(schema.entityCreateMap(entity)).Error; err != nil {
 		if strings.Contains(err.Error(), "Duplicate entry") || strings.Contains(err.Error(), "uk_name_version") {
 			return fmt.Errorf("env %s already exists", key)
 		}
@@ -227,21 +231,10 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 	}
 
 	database := db.Client.GetWriteDB(ctx)
-	result := database.Model(&dao.EnvEnvironment{}).
-		Where("name = ? AND version = ? AND resource_version = ?", name, version, resourceVersion).
-		Updates(map[string]interface{}{
-			"backend":          entity.Backend,
-			"owner":            entity.Owner,
-			"description":      entity.Description,
-			"code_url":         entity.CodeURL,
-			"tags":             entity.Tags,
-			"artifacts":        entity.Artifacts,
-			"build_config":     entity.BuildConfig,
-			"deploy_config":    entity.DeployConfig,
-			"tools":            entity.Tools,
-			"status":           entity.Status,
-			"resource_version": entity.ResourceVersion,
-		})
+	schema := currentEnvTableSchema()
+	result := database.Table("env_environment").
+		Where(fmt.Sprintf("%s = ? AND %s = ? AND %s = ?", schema.Name, schema.Version, schema.ResourceVersion), name, version, resourceVersion).
+		Updates(schema.entityUpdateMap(entity))
 	if result.Error != nil {
 		return fmt.Errorf("failed to update env %s: %w", key, result.Error)
 	}
@@ -259,7 +252,10 @@ func (s *MySQLEnvStorage) Delete(ctx context.Context, key string) error {
 	}
 
 	database := db.Client.GetWriteDB(ctx)
-	result := database.Where("name = ? AND version = ?", name, version).Delete(&dao.EnvEnvironment{})
+	schema := currentEnvTableSchema()
+	result := database.Table("env_environment").
+		Where(fmt.Sprintf("%s = ? AND %s = ?", schema.Name, schema.Version), name, version).
+		Delete(&dao.EnvEnvironment{})
 	if result.Error != nil {
 		return fmt.Errorf("failed to delete env %s: %w", key, result.Error)
 	}
@@ -274,15 +270,10 @@ func (s *MySQLEnvStorage) List(ctx context.Context, labels map[string]string) ([
 	var entities []dao.EnvEnvironment
 	// 使用 WriteDB 避免主从延迟导致 List 漏数据
 	database := db.Client.GetWriteDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{}).Select("name", "version")
-
-	// Apply label filters (name, version from labels)
-	if name, ok := labels["name"]; ok && name != "" {
-		query = query.Where("name = ?", name)
-	}
-	if version, ok := labels["version"]; ok && version != "" {
-		query = query.Where("version = ?", version)
-	}
+	schema := currentEnvTableSchema()
+	query := database.Table("env_environment").
+		Select(fmt.Sprintf("%s AS name, %s AS version", schema.Name, schema.Version))
+	query = schema.applyNameVersionFilters(query, labels)
 
 	if err := query.Find(&entities).Error; err != nil {
 		return nil, fmt.Errorf("failed to list envs: %w", err)
@@ -312,14 +303,9 @@ func (s *MySQLEnvStorage) ListAllChunked(ctx context.Context, labels map[string]
 		batchSize = 2000
 	}
 	database := db.Client.GetWriteDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{})
-
-	if name, ok := labels["name"]; ok && name != "" {
-		query = query.Where("name = ?", name)
-	}
-	if version, ok := labels["version"]; ok && version != "" {
-		query = query.Where("version = ?", version)
-	}
+	schema := currentEnvTableSchema()
+	query := schema.entityQuery(database)
+	query = schema.applyNameVersionFilters(query, labels)
 
 	offset := 0
 	for {
@@ -355,20 +341,15 @@ func (s *MySQLEnvStorage) ListAllChunked(ctx context.Context, labels map[string]
 // ListNamesPaginated 游标分页：SELECT DISTINCT name WHERE name > cursor ORDER BY name LIMIT limit+1
 func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[string]string, cursor string, limit int) ([]string, bool, error) {
 	database := db.Client.GetWriteDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{}).Select("DISTINCT name")
-
-	if name, ok := labels["name"]; ok && name != "" {
-		query = query.Where("name = ?", name)
-	}
-	if version, ok := labels["version"]; ok && version != "" {
-		query = query.Where("version = ?", version)
-	}
+	schema := currentEnvTableSchema()
+	query := database.Table("env_environment").Distinct()
+	query = schema.applyNameVersionFilters(query, labels)
 	if cursor != "" {
-		query = query.Where("name > ?", cursor)
+		query = query.Where(fmt.Sprintf("%s > ?", schema.Name), cursor)
 	}
 
 	var names []string
-	if err := query.Order("name").Limit(limit+1).Pluck("name", &names).Error; err != nil {
+	if err := query.Order(schema.Name).Limit(limit + 1).Pluck(schema.Name, &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to list names: %w", err)
 	}
 
@@ -385,8 +366,11 @@ func (s *MySQLEnvStorage) ListByNames(ctx context.Context, names []string) ([]*m
 		return nil, nil
 	}
 	database := db.Client.GetWriteDB(ctx)
+	schema := currentEnvTableSchema()
 	var entities []dao.EnvEnvironment
-	if err := database.Where("name IN ?", names).Find(&entities).Error; err != nil {
+	if err := schema.entityQuery(database).
+		Where(fmt.Sprintf("%s IN ?", schema.Name), names).
+		Find(&entities).Error; err != nil {
 		return nil, fmt.Errorf("failed to list envs by names: %w", err)
 	}
 	result := make([]*models.Env, 0, len(entities))
@@ -403,21 +387,22 @@ func (s *MySQLEnvStorage) ListByNames(ctx context.Context, names []string) ([]*m
 // SearchNamesPaginated 搜索：name LIKE %keyword%，tag 用 JSON_CONTAINS 匹配
 func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword, tag, cursor string, limit int) ([]string, bool, error) {
 	database := db.Client.GetWriteDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{}).Select("DISTINCT name")
+	schema := currentEnvTableSchema()
+	query := database.Table("env_environment").Distinct()
 
 	if nameKeyword != "" {
-		query = query.Where("name LIKE ?", "%"+nameKeyword+"%")
+		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
 	}
 	if tag != "" {
 		// tags 为 JSON 数组 ["a","b"]，JSON_QUOTE 自动转义
-		query = query.Where("JSON_CONTAINS(tags, JSON_QUOTE(?), '$')", tag)
+		query = query.Where(fmt.Sprintf("JSON_CONTAINS(%s, JSON_QUOTE(?), '$')", schema.Tags), tag)
 	}
 	if cursor != "" {
-		query = query.Where("name > ?", cursor)
+		query = query.Where(fmt.Sprintf("%s > ?", schema.Name), cursor)
 	}
 
 	var names []string
-	if err := query.Order("name").Limit(limit+1).Pluck("name", &names).Error; err != nil {
+	if err := query.Order(schema.Name).Limit(limit + 1).Pluck(schema.Name, &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to search env names: %w", err)
 	}
 
@@ -431,15 +416,11 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 // CountDistinctNames 返回满足 labels 条件的不重复 name 总数
 func (s *MySQLEnvStorage) CountDistinctNames(ctx context.Context, labels map[string]string) (int64, error) {
 	database := db.Client.GetReadDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{})
-	if name, ok := labels["name"]; ok && name != "" {
-		query = query.Where("name = ?", name)
-	}
-	if version, ok := labels["version"]; ok && version != "" {
-		query = query.Where("version = ?", version)
-	}
+	schema := currentEnvTableSchema()
+	query := database.Table("env_environment")
+	query = schema.applyNameVersionFilters(query, labels)
 	var count int64
-	if err := query.Distinct("name").Count(&count).Error; err != nil {
+	if err := query.Distinct(schema.Name).Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("failed to count distinct names: %w", err)
 	}
 	return count, nil
@@ -448,15 +429,16 @@ func (s *MySQLEnvStorage) CountDistinctNames(ctx context.Context, labels map[str
 // CountSearchNames 返回满足 nameKeyword/tag 条件的不重复 name 总数
 func (s *MySQLEnvStorage) CountSearchNames(ctx context.Context, nameKeyword, tag string) (int64, error) {
 	database := db.Client.GetReadDB(ctx)
-	query := database.Model(&dao.EnvEnvironment{})
+	schema := currentEnvTableSchema()
+	query := database.Table("env_environment")
 	if nameKeyword != "" {
-		query = query.Where("name LIKE ?", "%"+nameKeyword+"%")
+		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
 	}
 	if tag != "" {
-		query = query.Where("JSON_CONTAINS(tags, JSON_QUOTE(?), '$')", tag)
+		query = query.Where(fmt.Sprintf("JSON_CONTAINS(%s, JSON_QUOTE(?), '$')", schema.Tags), tag)
 	}
 	var count int64
-	if err := query.Distinct("name").Count(&count).Error; err != nil {
+	if err := query.Distinct(schema.Name).Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("failed to count search names: %w", err)
 	}
 	return count, nil
@@ -466,9 +448,10 @@ func (s *MySQLEnvStorage) CountSearchNames(ctx context.Context, nameKeyword, tag
 func (s *MySQLEnvStorage) ListVersionsByName(ctx context.Context, name string) ([]string, error) {
 	var versions []string
 	database := db.Client.GetReadDB(ctx)
-	if err := database.Model(&dao.EnvEnvironment{}).
-		Where("name = ?", name).
-		Pluck("version", &versions).Error; err != nil {
+	schema := currentEnvTableSchema()
+	if err := database.Table("env_environment").
+		Where(fmt.Sprintf("%s = ?", schema.Name), name).
+		Pluck(schema.Version, &versions).Error; err != nil {
 		return nil, fmt.Errorf("failed to list versions for %s: %w", name, err)
 	}
 	return versions, nil
@@ -483,19 +466,20 @@ func (s *MySQLEnvStorage) Watch(ctx context.Context, rv int64, key string, label
 func (s *MySQLEnvStorage) ListDistinctTags(ctx context.Context) ([]string, error) {
 	database := db.Client.GetReadDB(ctx)
 	var tags []string
+	schema := currentEnvTableSchema()
 
-	query := `
+	query := fmt.Sprintf(`
 SELECT DISTINCT jt.tag
 FROM env_environment e
 JOIN JSON_TABLE(
-  e.tags,
+  e.%s,
   '$[*]' COLUMNS (
     tag VARCHAR(255) PATH '$'
   )
 ) AS jt
 WHERE jt.tag IS NOT NULL AND jt.tag <> ''
 ORDER BY jt.tag
-`
+`, schema.Tags)
 
 	if err := database.Raw(query).Scan(&tags).Error; err != nil {
 		return nil, fmt.Errorf("failed to list distinct tags: %w", err)

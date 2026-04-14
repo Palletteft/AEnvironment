@@ -77,7 +77,12 @@ func main() {
 	log.Printf("=== AEnv Database Migration ===")
 	log.Printf("environment: %s, namespace: %s", env, ns)
 
-	dbCfg := loadDBConfig(ns, secret)
+	configKey := "database"
+	if env == "live" {
+		configKey = "admin_database"
+	}
+
+	dbCfg := loadDBConfig(ns, secret, configKey)
 	log.Printf("database: %s@%s:%d/%s", dbCfg.Username, dbCfg.Host, dbCfg.Port, dbCfg.Database)
 
 	db := connectDB(dbCfg)
@@ -98,7 +103,7 @@ func main() {
 	log.Printf("=== Migration complete ===")
 }
 
-func loadDBConfig(namespace, secret string) *DatabaseConfig {
+func loadDBConfig(namespace, secret, configKey string) *DatabaseConfig {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -115,13 +120,13 @@ func loadDBConfig(namespace, secret string) *DatabaseConfig {
 		log.Fatalf("failed to subscribe namespace: %v", err)
 	}
 
-	r := ns.GetAsReader("database")
+	r := ns.GetAsReader(configKey)
 	if r == nil {
-		log.Fatalf("config key 'database' not found in namespace %s", namespace)
+		log.Fatalf("config key '%s' not found in namespace %s", configKey, namespace)
 	}
 	bs, err := ioutil.ReadAll(r)
 	if err != nil {
-		log.Fatalf("failed to read 'database' config: %v", err)
+		log.Fatalf("failed to read '%s' config: %v", configKey, err)
 	}
 
 	var cfg DatabaseConfig

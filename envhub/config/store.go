@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"envhub/utils/common"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -24,6 +25,15 @@ func NewConfigStore(cfp ConfigProvider) ConfigStore {
 	return cs
 }
 
+func resolveConfigKey(field reflect.StructField, defaultKey string) string {
+	if common.IsInLive() {
+		if liveKey := field.Tag.Get("live"); liveKey != "" {
+			return liveKey
+		}
+	}
+	return defaultKey
+}
+
 // globalCf application global configs, include whole configs for applications.
 // globalCf must be pointer
 func (cs *configStore) Init(globalCf interface{}) {
@@ -44,6 +54,7 @@ func (cs *configStore) Init(globalCf interface{}) {
 		if jsonKey == "" {
 			panic(fmt.Errorf("global config json tag is invalid"))
 		}
+		jsonKey = resolveConfigKey(field, jsonKey)
 		isOmitempty := false
 		// check json tags
 		for _, tagValue := range jsonTags {

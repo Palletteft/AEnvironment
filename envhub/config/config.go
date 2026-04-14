@@ -21,7 +21,7 @@ type AEnvConfig struct {
 }
 
 type ApplicationConfig struct {
-	DBConfig   *DatabaseConfig `json:"database"`
+	DBConfig   *DatabaseConfig `json:"database" live:"admin_database"`
 	AEnvConfig AEnvConfig      `json:"aenv_config,omitempty"`
 }
 

@@ -23,6 +23,7 @@ import (
 	"envhub/dal"
 	log "envhub/logger"
 	"envhub/tracing"
+	"envhub/utils/common"
 	"fmt"
 	"net/http"
 	"strings"
@@ -47,13 +48,20 @@ var (
 	apiServiceAddr string
 )
 
+func defaultAPIServiceAddr() string {
+	if common.IsInLive() {
+		return "https://compass.llm.shopee.io/aenv-api-service"
+	}
+	return "https://compass.llm.test.shopee.io/aenv-api-service"
+}
+
 func init() {
 	pflag.IntVar(&serverPort, "port", 8080, "Server port")
 	pflag.IntVar(&metricsPort, "metrics-port", 9091, "Metrics port")
 	pflag.StringVar(&storageBackend, "storage-backend", "mysql", "Env storage backend")
 	pflag.StringVar(&templateId, "template-id", "", "Template ID for pipeline or workflow (optional)")
 	pflag.StringVar(&callbackURL, "callback-url", "", "Callback URL to notify after operation completion (optional)")
-	pflag.StringVar(&apiServiceAddr, "api-service-addr", "https://compass.llm.test.shopee.io/aenv-api-service", "api-service address for tools discovery (optional, e.g. http://localhost:8080)")
+	pflag.StringVar(&apiServiceAddr, "api-service-addr", defaultAPIServiceAddr(), "api-service address for tools discovery (optional, e.g. http://localhost:8080)")
 }
 
 func main() {
