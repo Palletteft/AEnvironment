@@ -1,6 +1,8 @@
 
 
 #scheduleAddr: 6.12.179.170:8080
+runtimeEnv: live
+
 imagePullSecrets:
   - name: aenv-registry-secret
 

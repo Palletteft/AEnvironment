@@ -43,12 +43,7 @@ type SandboxTemplateService struct {
 }
 
 func NewSandboxTemplateService(apiKey, apiURL string) *SandboxTemplateService {
-	config := sandbox.ConnectionConfig{
-		APIKey: apiKey,
-	}
-	if apiURL != "" {
-		config.APIURL = apiURL
-	}
+	config := newSandboxConnectionConfig(apiKey, apiURL)
 
 	return &SandboxTemplateService{
 		clientFactory: newSandboxTemplateClientFactory(config),

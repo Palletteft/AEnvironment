@@ -33,6 +33,8 @@ podSecurityContext: {}
 
 securityContext: {}
 
+runtimeEnv: test
+
 deploy:
   templateId: ""
   callbackURL: ""

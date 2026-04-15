@@ -12,7 +12,7 @@ from cli.utils.runtime_env import set_runtime_env
 
 
 LIVE_API = "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
-LIVE_DATA = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"
+LIVE_DATA = "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy"
 LIVE_ENVHUB = "https://compass.llm.shopee.io/astrolabe/aenv-envhub"
 TEST_API = "https://compass.llm.test.shopee.io/aenv-api-service"
 TEST_DATA = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"

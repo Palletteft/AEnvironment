@@ -31,13 +31,7 @@ type SandboxEnvInstanceService struct {
 }
 
 func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *SandboxEnvInstanceService {
-	config := sandbox.ConnectionConfig{
-		APIKey: apiKey,
-	}
-	if apiURL != "" {
-		config.APIURL = apiURL
-	}
-	config = sandbox.FillDefaultConnectionConfig(config)
+	config := newSandboxConnectionConfig(apiKey, apiURL)
 
 	svc := &SandboxEnvInstanceService{
 		connectionConfig: config,

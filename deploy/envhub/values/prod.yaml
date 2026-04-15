@@ -1,0 +1,4 @@
+runtimeEnv: live
+
+imagePullSecrets:
+  - name: aenv-registry-secret

@@ -32,6 +32,8 @@ podSecurityContext: {}
 
 securityContext: {}
 
+runtimeEnv: test
+
 service:
   type: LoadBalancer
   port: 8080

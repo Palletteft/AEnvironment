@@ -34,6 +34,9 @@ spec:
             {{ toYaml .Values.securityContext | nindent 12 }}
           image: {{ .Values.image }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          env:
+            - name: env
+              value: {{ .Values.runtimeEnv | quote }}
           args:
             - --qps
             - {{ include "api-service.qps" . | quote }}

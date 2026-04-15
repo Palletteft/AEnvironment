@@ -35,6 +35,8 @@ spec:
           image: {{ .Values.image }}
           imagePullPolicy: {{.Values.imagePullPolicy }}
           env:
+            - name: env
+              value: {{ .Values.runtimeEnv | quote }}
             - name: OSS_ENDPOINT
               valueFrom:
                 secretKeyRef:
