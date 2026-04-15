@@ -10,10 +10,10 @@ def test_build_runtime_urls_for_live_env():
     runtime_urls = build_runtime_urls_for_env("live")
 
     assert runtime_urls.control_url == "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
-    assert runtime_urls.data_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/mcp"
-    assert runtime_urls.health_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/health"
-    assert runtime_urls.reward_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/task/reward"
-    assert runtime_urls.functions_base_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/functions"
+    assert runtime_urls.data_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/mcp"
+    assert runtime_urls.health_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/health"
+    assert runtime_urls.reward_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/task/reward"
+    assert runtime_urls.functions_base_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/functions"
 
 
 def test_build_runtime_urls_from_remote_api_service_url():
@@ -22,6 +22,16 @@ def test_build_runtime_urls_from_remote_api_service_url():
     )
 
     assert runtime_urls.control_url == "https://compass.llm.test.shopee.io/aenv-api-service"
+    assert runtime_urls.data_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/mcp"
+    assert runtime_urls.health_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/health"
+
+
+def test_build_runtime_urls_from_live_api_service_url_uses_test_mcp_gateway():
+    runtime_urls = build_runtime_urls_from_base_url(
+        "https://compass.llm.shopee.io/astrolabe/aenv-api-service/"
+    )
+
+    assert runtime_urls.control_url == "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
     assert runtime_urls.data_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/mcp"
     assert runtime_urls.health_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/health"
 
@@ -54,7 +64,7 @@ def test_environment_defaults_to_live_urls(monkeypatch):
     env = Environment("demo@1.0.0")
 
     assert env.aenv_control_url == "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
-    assert env.aenv_data_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/mcp"
+    assert env.aenv_data_url == "https://compass.llm.test.shopee.io/aenv-mcp-proxy/mcp"
 
 
 def test_environment_named_env_overrides_system_url_env_var(monkeypatch):

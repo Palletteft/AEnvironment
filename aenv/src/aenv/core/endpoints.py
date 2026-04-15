@@ -34,7 +34,7 @@ class AEnvRuntimeURLs:
 _ENDPOINTS_BY_ENV = {
     "live": AEnvEndpoints(
         api_service="https://compass.llm.shopee.io/astrolabe/aenv-api-service",
-        mcp_proxy="https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy",
+        mcp_proxy="https://compass.llm.test.shopee.io/aenv-mcp-proxy",
         envhub="https://compass.llm.shopee.io/astrolabe/aenv-envhub",
         compass="https://compass.llm.shopee.io",
     ),
@@ -107,6 +107,13 @@ def build_runtime_urls_from_base_url(aenv_url: str) -> AEnvRuntimeURLs:
     explicit = (aenv_url or "").strip()
     if not explicit:
         raise ValueError("aenv_url must not be empty")
+
+    matched_endpoints = _endpoints_for_known_api_service_url(explicit)
+    if matched_endpoints is not None:
+        return _runtime_urls_from_service_bases(
+            api_service=matched_endpoints.api_service,
+            mcp_proxy=matched_endpoints.mcp_proxy,
+        )
 
     remote_root = _remote_service_root(explicit)
     if remote_root is not None:
@@ -219,3 +226,11 @@ def _compose_service_url(root: tuple[str, str, str], service_segment: str) -> st
 
 def _data_plane_base_url_from_runtime_urls(runtime_urls: AEnvRuntimeURLs) -> str:
     return runtime_urls.data_url.rsplit("/mcp", 1)[0]
+
+
+def _endpoints_for_known_api_service_url(aenv_url: str) -> Optional[AEnvEndpoints]:
+    normalized = aenv_url.rstrip("/")
+    for endpoints in _ENDPOINTS_BY_ENV.values():
+        if normalized == endpoints.api_service.rstrip("/"):
+            return endpoints
+    return None
