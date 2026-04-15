@@ -34,6 +34,11 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from aenv.client.scheduler_client import AEnvSchedulerClient
+from aenv.core.endpoints import (
+    build_runtime_urls_for_env,
+    build_runtime_urls_from_base_url,
+    resolve_aenv_env,
+)
 from aenv.core.exceptions import EnvironmentError, ShellSessionError, ToolError
 from aenv.core.logging import getLogger
 from aenv.core.models import EnvInstance, EnvStatus
@@ -139,6 +144,7 @@ class Environment:
         api_key: Optional[str] = None,
         skip_for_healthy: bool = False,
         owner: Optional[str] = None,
+        env: Optional[str] = None,
     ):
         """
         Initialize environment.
@@ -159,6 +165,7 @@ class Environment:
             api_key: Optional API key for authentication
             skip_for_healthy: Skip health check if True (defaults to False)
             owner: Optional owner of the instance
+            env: Named AEnv environment preset ("live" or "test"). Defaults to live when no URL override is set.
         """
         self.env_name = env_name
         self.datasource = datasource
@@ -171,32 +178,26 @@ class Environment:
         self.dummy_instance_ip = os.getenv("DUMMY_INSTANCE_IP")
         self.skip_for_healthy = skip_for_healthy
         self.owner = owner
+        self.env = resolve_aenv_env(env) if env is not None else None
 
-        if not aenv_url:
-            aenv_url = self.dummy_instance_ip or os.getenv(
-                "AENV_SYSTEM_URL", "https://compass.llm.test.shopee.io/aenv-api-service/"
-            )
-        
-        # 判断是否使用 dummy_instance_ip（本地测试模式）
         if self.dummy_instance_ip:
-            # 本地测试模式：使用 make_mcp_url 构建带端口的 URL
-            self.aenv_control_url = make_mcp_url(aenv_url, "8080")
-            self.aenv_data_url = make_mcp_url(aenv_url, "8081", "/mcp")
-            self.aenv_health_url = make_mcp_url(aenv_url, "8081", "/health")
-            self.aenv_reward_url = make_mcp_url(aenv_url, "8081", "/task/reward")
-            self.aenv_functions_base_url = make_mcp_url(aenv_url, "8081", "/functions")
+            runtime_urls = build_runtime_urls_from_base_url(self.dummy_instance_ip)
+        elif aenv_url:
+            runtime_urls = build_runtime_urls_from_base_url(aenv_url)
+        elif self.env is not None:
+            runtime_urls = build_runtime_urls_for_env(self.env)
         else:
-            # 生产环境模式：使用域名路径，不带端口号
-            # 8080 端口的调用使用 aenv-api-service
-            base_url_api_service = "https://compass.llm.test.shopee.io/aenv-api-service"
-            self.aenv_control_url = base_url_api_service
-            
-            # 8081 端口的调用使用 aenv-mcp-proxy
-            base_url_mcp_proxy = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"
-            self.aenv_data_url = f"{base_url_mcp_proxy}/mcp"
-            self.aenv_health_url = f"{base_url_mcp_proxy}/health"
-            self.aenv_reward_url = f"{base_url_mcp_proxy}/task/reward"
-            self.aenv_functions_base_url = f"{base_url_mcp_proxy}/functions"
+            configured_url = os.getenv("AENV_SYSTEM_URL")
+            if configured_url:
+                runtime_urls = build_runtime_urls_from_base_url(configured_url)
+            else:
+                runtime_urls = build_runtime_urls_for_env("live")
+
+        self.aenv_control_url = runtime_urls.control_url
+        self.aenv_data_url = runtime_urls.data_url
+        self.aenv_health_url = runtime_urls.health_url
+        self.aenv_reward_url = runtime_urls.reward_url
+        self.aenv_functions_base_url = runtime_urls.functions_base_url
         self.proxy_headers = {}
         self.timeout = timeout
         self._startup_timeout = startup_timeout

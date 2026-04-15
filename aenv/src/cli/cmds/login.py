@@ -15,7 +15,6 @@
 """
 login / logout commands - Browser-based SSO login for aenv CLI.
 """
-import os
 import secrets
 import socket
 import threading
@@ -25,7 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 import click
 
-from cli.utils.cli_config import get_config_manager
+from cli.utils.api_helpers import get_compass_base_url, get_hub_base_url
 from cli.utils.credentials import clear_credentials, load_credentials, save_credentials
 
 _CLI_TOKEN_KEY = "cli_token"
@@ -41,18 +40,12 @@ def _find_free_port() -> int:
 
 def _hub_base_url() -> str:
     """Return envhub base URL (strip trailing slash)."""
-    return get_config_manager().get_hub_config().get(
-        "hub_backend", "https://compass.llm.test.shopee.io/aenv-envhub/"
-    ).rstrip("/")
+    return get_hub_base_url().rstrip("/")
 
 
 def _compass_base_url() -> str:
-    """Derive Compass host from hub_backend."""
-    hub = get_config_manager().get_hub_config().get("hub_backend", "")
-    if hub:
-        parsed = urlparse(hub)
-        return f"{parsed.scheme}://{parsed.netloc}"
-    return "https://compass.llm.test.shopee.io"
+    """Get the Compass host aligned with the selected envhub backend."""
+    return get_compass_base_url()
 
 
 def _build_login_url(port: int, state: str) -> str:

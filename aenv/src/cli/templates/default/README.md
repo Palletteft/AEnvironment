@@ -185,8 +185,8 @@ from aenv import Environment
 async def main():
     # TODO set to real env name
     env_name = "aenv@1.0.0"
-    # Create environment instance
-    env = Environment(env_name = env_name, ttl="60m")
+    # Create environment instance (live by default, or pass env="test")
+    env = Environment(env_name=env_name, ttl="60m", env="live")
 
     # Get available tools list
     tools = await env.list_tools()

@@ -37,6 +37,7 @@ class Config:
         self.console = CliConsole()
         self.cli_config = None
         self.debug = False
+        self.env = None
 
 
 pass_config = click.make_pass_decorator(Config, ensure=True)

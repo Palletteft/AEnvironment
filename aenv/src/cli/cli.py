@@ -32,6 +32,7 @@ from cli.cmds import (
 )
 from cli.cmds.common import Config, global_error_handler, pass_config
 from cli.utils.common.aenv_logger import configure_logging
+from cli.utils.runtime_env import set_runtime_env
 
 
 class CLI(click.Group):
@@ -43,11 +44,19 @@ class CLI(click.Group):
 @click.group(cls=CLI)
 @click.option("--debug", is_flag=True)
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
+@click.option(
+    "--env",
+    "runtime_env",
+    type=click.Choice(["live", "test"]),
+    help="AEnv environment preset. Defaults to live when no URL override is configured.",
+)
 @pass_config
-def cli(cfg: Config, debug: bool, verbose: bool):
+def cli(cfg: Config, debug: bool, verbose: bool, runtime_env: str | None):
     """Aenv cli helps build your custom aenv"""
     cfg.debug = debug
     cfg.verbose = verbose
+    cfg.env = runtime_env
+    set_runtime_env(runtime_env)
     # Configure logging based on verbose flag
     configure_logging(verbose)
 

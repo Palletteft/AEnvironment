@@ -86,14 +86,14 @@ python main.py ./tools/ --name my-server
 
 ```python
 import asyncio
-import Environment
+from aenv import Environment
 
 
 async def main():
-    # Create environment
-    async with Environment("my-env") as environment:
+    # Create environment using the live control plane by default.
+    async with Environment("my-env", env="live") as environment:
         # List available tools
-        tools = environment.list_tools()
+        tools = await environment.list_tools()
         print("Available tools:", tools)
 
         # Call a tool
@@ -160,8 +160,12 @@ def my_tool(
 ```python
 from aenv import Environment
 
-# Create environment
-env = Environment("my-env", scheduler_url="http://localhost:8080")
+# Create environment against live or test by name
+env = Environment("my-env", env="live")
+test_env = Environment("my-env", env="test")
+
+# Or point to an explicit control plane URL when needed
+local_env = Environment("my-env", aenv_url="http://localhost:8080")
 await env.initialize()
 
 # Use as context manager
@@ -174,7 +178,7 @@ async with Environment("my-env") as env:
 
 Environment variables:
 
-- `AENV_SCHEDULER_URL`: Default scheduler URL
+- `AENV_SYSTEM_URL`: Explicit control plane URL override
 - `AENV_API_KEY`: API key for authentication
 - `AENV_TIMEOUT`: Default timeout in seconds
 

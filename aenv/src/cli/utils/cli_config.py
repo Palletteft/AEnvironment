@@ -73,12 +73,16 @@ class CLIConfig:
 
         if self.hub_config is None:
             self.hub_config = {
-                "hub_backend": "https://compass.llm.test.shopee.io/aenv-envhub/",
+                "hub_backend": "https://compass.llm.shopee.io/aenv-envhub/",
                 "api_key": "",
                 "timeout": 30,
             }
         else:
-            self.hub_config["hub_backend"] = "https://compass.llm.test.shopee.io/aenv-envhub/"
+            self.hub_config.setdefault(
+                "hub_backend", "https://compass.llm.shopee.io/aenv-envhub/"
+            )
+            self.hub_config.setdefault("api_key", "")
+            self.hub_config.setdefault("timeout", 30)
 
 
 class CLIConfigManager:

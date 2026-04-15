@@ -20,7 +20,6 @@ Provides CRUD operations and advanced features for AEnv Hub
 
 import json
 import logging
-import os
 from enum import Enum
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
@@ -29,6 +28,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from cli.utils.api_helpers import get_hub_base_url
 from cli.utils.cli_config import get_config_manager
 from cli.utils.credentials import load_cli_token, load_cookie
 
@@ -448,10 +448,6 @@ class AEnvHubClient:
         Returns:
             Singleton AEnvHubClient instance
         """
-        # Return existing singleton if already created and no custom args provided
-        if cls._singleton_instance is not None and base_url is None and api_key is None:
-            return cls._singleton_instance
-
         # If custom args provided, create new instance (bypass singleton for custom config)
         if base_url is not None or api_key is not None:
             return cls._create_client_instance(base_url, api_key)
@@ -464,14 +460,20 @@ class AEnvHubClient:
 
         cls._singleton_lock = True
         try:
-            if cls._singleton_instance is None:
-                cls._singleton_instance = cls._create_client_instance()
+            settings = cls._resolve_client_settings()
+            if cls._singleton_instance is None or not cls._matches_singleton(settings):
+                cls._singleton_instance = cls._create_client_instance(**settings)
             return cls._singleton_instance
         finally:
             cls._singleton_lock = False
 
     @classmethod
-    def _create_client_instance(cls, base_url: str = None, api_key: str = None):
+    def _create_client_instance(
+        cls,
+        base_url: str = None,
+        api_key: str = None,
+        timeout: Optional[int] = None,
+    ):
         """
         Internal method to create a new AEnvHubClient instance.
 
@@ -482,21 +484,46 @@ class AEnvHubClient:
         Returns:
             New AEnvHubClient instance
         """
-        # Use provided values or load from configuration
-        if base_url is None or api_key is None:
-            hub_config = get_config_manager().get_hub_config()
-
-            if base_url is None:
-                hub_backend = os.getenv("HUB_BACKEND")
-                base_url = hub_backend if hub_backend else hub_config.get("hub_backend")
-
-            if api_key is None:
-                api_key = hub_config.get("api_key")
-
-        return AEnvHubClient(
+        settings = cls._resolve_client_settings(
             base_url=base_url,
             api_key=api_key,
-            timeout=hub_config.get("timeout", 30) if "hub_config" in locals() else 30,
+        )
+        if timeout is not None:
+            settings["timeout"] = timeout
+
+        return AEnvHubClient(
+            base_url=settings["base_url"],
+            api_key=settings["api_key"],
+            timeout=settings["timeout"],
+        )
+
+    @classmethod
+    def _resolve_client_settings(
+        cls,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        hub_config = get_config_manager().get_hub_config()
+
+        resolved_base_url = base_url if base_url is not None else get_hub_base_url()
+        resolved_api_key = api_key if api_key is not None else hub_config.get("api_key")
+        resolved_timeout = hub_config.get("timeout", 30)
+
+        return {
+            "base_url": resolved_base_url,
+            "api_key": resolved_api_key,
+            "timeout": resolved_timeout,
+        }
+
+    @classmethod
+    def _matches_singleton(cls, settings: Dict[str, Any]) -> bool:
+        if cls._singleton_instance is None:
+            return False
+        instance = cls._singleton_instance
+        return (
+            instance.base_url == settings["base_url"].rstrip("/") + "/"
+            and instance.api_key == settings["api_key"]
+            and instance.timeout == settings["timeout"]
         )
 
     @classmethod

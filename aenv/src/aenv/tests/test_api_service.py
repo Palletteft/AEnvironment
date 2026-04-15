@@ -43,6 +43,7 @@ from typing import Optional
 import httpx
 
 from aenv.client.scheduler_client import AEnvSchedulerClient
+from aenv.core.endpoints import get_aenv_endpoints
 from aenv.core.environment import Environment, make_mcp_url
 from aenv.core.models import EnvStatus
 
@@ -448,6 +449,7 @@ def print_summary(results: dict):
 
 
 def parse_args():
+    live_endpoints = get_aenv_endpoints("live")
     p = argparse.ArgumentParser(
         description="api-service 分阶段端到端测试",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -475,9 +477,9 @@ def parse_args():
                     help="实例存活时间 (默认: 60m)")
     p.add_argument("--api-key", default=None,
                     help="Bearer Token")
-    p.add_argument("--url", default="https://compass.llm.test.shopee.io/aenv-api-service",
+    p.add_argument("--url", default=live_endpoints.api_service,
                     help="api-service 地址")
-    p.add_argument("--mcp-url", default="https://compass.llm.test.shopee.io/aenv-mcp-proxy",
+    p.add_argument("--mcp-url", default=live_endpoints.mcp_proxy,
                     help="MCP proxy 地址")
     p.add_argument("--phase", default=None,
                     help="逗号分隔的阶段编号 1-8，不指定则全部运行")

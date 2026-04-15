@@ -22,11 +22,16 @@ management, and environment variable parsing used across multiple CLI commands.
 import os
 from datetime import datetime
 from typing import Dict, Optional, Union
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 
 import click
 
+from aenv.core.endpoints import (
+    build_runtime_urls_from_base_url,
+    get_aenv_endpoints,
+)
 from cli.utils.cli_config import get_config_manager
+from cli.utils.runtime_env import get_runtime_env
 
 
 def parse_env_vars(env_var_list: tuple) -> Dict[str, str]:
@@ -53,25 +58,59 @@ def parse_env_vars(env_var_list: tuple) -> Dict[str, str]:
 
 
 def get_system_url_raw() -> Optional[str]:
-    """Get raw AEnv system URL from environment variable or config (without processing).
+    """Get raw AEnv system URL from runtime env, environment variable, or config.
 
     Priority order:
-    1. AENV_SYSTEM_URL environment variable (highest priority)
-    2. system_url in config file
-    3. None (no default)
+    1. Explicit CLI runtime env preset
+    2. AENV_SYSTEM_URL environment variable
+    3. system_url in config file
+    4. Live default
 
     Returns:
-        Raw system URL string or None if not found
+        Raw system URL string
     """
-    # First check environment variable
-    system_url = os.getenv("AENV_SYSTEM_URL")
+    runtime_env = get_runtime_env()
+    if runtime_env:
+        return get_aenv_endpoints(runtime_env).api_service
 
-    # If not in env, check config
+    system_url = os.getenv("AENV_SYSTEM_URL")
     if not system_url:
         config_manager = get_config_manager()
         system_url = config_manager.get("system_url")
 
-    return system_url
+    if system_url:
+        return system_url.rstrip("/")
+
+    return get_aenv_endpoints("live").api_service
+
+
+def get_hub_base_url() -> str:
+    """Get envhub base URL from runtime env, environment variable, or config."""
+    runtime_env = get_runtime_env()
+    if runtime_env:
+        return get_aenv_endpoints(runtime_env).envhub
+
+    hub_backend = os.getenv("HUB_BACKEND")
+    if not hub_backend:
+        hub_backend = get_config_manager().get_hub_config().get("hub_backend")
+
+    if hub_backend:
+        return hub_backend.rstrip("/")
+
+    return get_aenv_endpoints("live").envhub
+
+
+def get_compass_base_url() -> str:
+    """Get Compass base URL aligned with the selected envhub backend."""
+    runtime_env = get_runtime_env()
+    if runtime_env:
+        return get_aenv_endpoints(runtime_env).compass
+
+    hub = get_hub_base_url()
+    parsed = urlparse(hub)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return get_aenv_endpoints("live").compass
 
 
 def make_api_url(aenv_url: str, port: int = 8080) -> str:
@@ -85,38 +124,27 @@ def make_api_url(aenv_url: str, port: int = 8080) -> str:
         URL with specified port
     """
     if not aenv_url:
-        return f"http://localhost:{port}"
+        aenv_url = get_aenv_endpoints("live").api_service
 
-    if "://" not in aenv_url:
-        aenv_url = f"http://{aenv_url}"
-
-    p = urlparse(aenv_url)
-    host = p.hostname or "127.0.0.1"
-    new = p._replace(
-        scheme="http",
-        netloc=f"{host}:{port}",
-        path="",
-        params="",
-        query="",
-        fragment="",
-    )
-    return urlunparse(new).rstrip("/")
+    runtime_urls = build_runtime_urls_from_base_url(aenv_url)
+    if port == 8080:
+        return runtime_urls.control_url
+    return runtime_urls.control_url
 
 
 def get_system_url() -> str:
-    """Get AEnv system URL from environment variable or config (with default fallback).
+    """Get AEnv system URL from runtime env, environment variable, or config.
 
     Priority order:
-    1. AENV_SYSTEM_URL environment variable (highest priority)
-    2. system_url in config file
-    3. Default value (http://localhost:8080)
+    1. Explicit CLI runtime env preset
+    2. AENV_SYSTEM_URL environment variable
+    3. system_url in config file
+    4. Live default
 
     Returns:
         System URL string
     """
     system_url = get_system_url_raw()
-    if not system_url:
-        system_url = "http://localhost:8080"
     return system_url.rstrip("/")
 
 
