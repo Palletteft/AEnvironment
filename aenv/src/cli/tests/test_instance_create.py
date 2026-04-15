@@ -29,6 +29,9 @@ def test_instance_create_passes_cpu_and_memory_overrides():
         "cli.cmds.instance.get_system_url_raw",
         return_value="https://example.com/aenv-api-service",
     ), patch(
+        "cli.cmds.instance.get_data_url_raw",
+        return_value="https://example.com/aenv-mcp-proxy",
+    ), patch(
         "cli.cmds.instance.get_config_manager",
         return_value=mock_config_manager,
     ):
@@ -49,3 +52,4 @@ def test_instance_create_passes_cpu_and_memory_overrides():
     assert "Instance deployed successfully" in result.output
     assert mock_deploy.await_args.kwargs["cpu"] == "2C"
     assert mock_deploy.await_args.kwargs["memory"] == "4Gi"
+    assert mock_deploy.await_args.kwargs["aenv_data_url"] == "https://example.com/aenv-mcp-proxy"

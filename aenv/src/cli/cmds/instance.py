@@ -38,6 +38,7 @@ from cli.cmds.common import Config, pass_config
 from cli.utils.api_helpers import (
     format_time_to_local,
     get_api_headers,
+    get_data_url_raw,
     get_system_url_raw,
     make_api_url,
 )
@@ -459,6 +460,7 @@ async def _deploy_instance(
     environment_variables: Dict[str, str],
     arguments: list,
     aenv_url: Optional[str],
+    aenv_data_url: Optional[str],
     timeout: float,
     startup_timeout: float,
     max_retries: int,
@@ -480,6 +482,7 @@ async def _deploy_instance(
         environment_variables=environment_variables,
         arguments=arguments,
         aenv_url=aenv_url,
+        aenv_data_url=aenv_data_url,
         timeout=timeout,
         startup_timeout=startup_timeout,
         max_retries=max_retries,
@@ -686,8 +689,10 @@ def create(
         api_key = os.getenv("AENV_API_KEY")
 
     # Get system URL from env, config, or use default
+    explicit_system_url = system_url
     if not system_url:
         system_url = get_system_url_raw()
+    data_url = get_data_url_raw(explicit_system_url)
 
     # Get owner from command line, config, or None
     if not owner:
@@ -721,6 +726,7 @@ def create(
                     environment_variables=env_vars,
                     arguments=args,
                     aenv_url=system_url,
+                    aenv_data_url=data_url,
                     timeout=timeout,
                     startup_timeout=startup_timeout,
                     max_retries=max_retries,
@@ -830,8 +836,10 @@ def info(
         api_key = os.getenv("AENV_API_KEY")
 
     # Get system URL from env, config, or use default
+    explicit_system_url = system_url
     if not system_url:
         system_url = get_system_url_raw()
+    data_url = get_data_url_raw(explicit_system_url)
 
     console.print(f"[cyan]ℹ️  Retrieving instance information:[/cyan] {env_name}\n")
 
@@ -841,6 +849,7 @@ def info(
             env = Environment(
                 env_name=env_name,
                 aenv_url=system_url,
+                aenv_data_url=data_url,
                 timeout=timeout,
                 api_key=api_key,
                 skip_for_healthy=True,

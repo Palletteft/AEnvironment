@@ -40,6 +40,9 @@ class CLIConfig:
     # System URL for traffic plane (can be overridden by AENV_SYSTEM_URL env var)
     system_url: Optional[str] = None
 
+    # MCP/data-plane URL (can be overridden by AENV_DATA_URL env var)
+    data_url: Optional[str] = None
+
     # Owner information for instance queries
     owner: Optional[str] = None
 
@@ -73,13 +76,13 @@ class CLIConfig:
 
         if self.hub_config is None:
             self.hub_config = {
-                "hub_backend": "https://compass.llm.shopee.io/aenv-envhub/",
+                "hub_backend": "https://compass.llm.shopee.io/astrolabe/aenv-envhub/",
                 "api_key": "",
                 "timeout": 30,
             }
         else:
             self.hub_config.setdefault(
-                "hub_backend", "https://compass.llm.shopee.io/aenv-envhub/"
+                "hub_backend", "https://compass.llm.shopee.io/astrolabe/aenv-envhub/"
             )
             self.hub_config.setdefault("api_key", "")
             self.hub_config.setdefault("timeout", 30)

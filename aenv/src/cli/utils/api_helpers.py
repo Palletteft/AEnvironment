@@ -29,6 +29,7 @@ import click
 from aenv.core.endpoints import (
     build_runtime_urls_from_base_url,
     get_aenv_endpoints,
+    normalize_data_plane_base_url,
 )
 from cli.utils.cli_config import get_config_manager
 from cli.utils.runtime_env import get_runtime_env
@@ -84,6 +85,40 @@ def get_system_url_raw() -> Optional[str]:
     return get_aenv_endpoints("live").api_service
 
 
+def get_data_url_raw(system_url: Optional[str] = None) -> str:
+    """Get MCP/data-plane base URL from runtime env, env var, config, or system URL."""
+    if system_url:
+        data_url = os.getenv("AENV_DATA_URL")
+        if not data_url:
+            data_url = get_config_manager().get("data_url")
+        if data_url:
+            return normalize_data_plane_base_url(data_url)
+
+        runtime_urls = build_runtime_urls_from_base_url(system_url)
+        return runtime_urls.data_url.rsplit("/mcp", 1)[0]
+
+    runtime_env = get_runtime_env()
+    if runtime_env:
+        return get_aenv_endpoints(runtime_env).mcp_proxy
+
+    data_url = os.getenv("AENV_DATA_URL")
+    if not data_url:
+        data_url = get_config_manager().get("data_url")
+
+    if data_url:
+        return normalize_data_plane_base_url(data_url)
+
+    system_url = os.getenv("AENV_SYSTEM_URL")
+    if not system_url:
+        system_url = get_config_manager().get("system_url")
+
+    if system_url:
+        runtime_urls = build_runtime_urls_from_base_url(system_url)
+        return runtime_urls.data_url.rsplit("/mcp", 1)[0]
+
+    return get_aenv_endpoints("live").mcp_proxy
+
+
 def get_hub_base_url() -> str:
     """Get envhub base URL from runtime env, environment variable, or config."""
     runtime_env = get_runtime_env()
@@ -129,6 +164,8 @@ def make_api_url(aenv_url: str, port: int = 8080) -> str:
     runtime_urls = build_runtime_urls_from_base_url(aenv_url)
     if port == 8080:
         return runtime_urls.control_url
+    if port == 8081:
+        return runtime_urls.data_url.rsplit("/mcp", 1)[0]
     return runtime_urls.control_url
 
 

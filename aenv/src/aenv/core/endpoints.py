@@ -5,6 +5,13 @@ from urllib.parse import urlparse, urlunparse
 
 _SUPPORTED_ENVIRONMENTS = ("live", "test")
 _KNOWN_SERVICE_SEGMENTS = {"aenv-api-service", "aenv-mcp-proxy"}
+_KNOWN_DATA_PLANE_SUFFIXES = (
+    "/functions/list",
+    "/functions",
+    "/task/reward",
+    "/health",
+    "/mcp",
+)
 
 
 @dataclass(frozen=True)
@@ -26,9 +33,9 @@ class AEnvRuntimeURLs:
 
 _ENDPOINTS_BY_ENV = {
     "live": AEnvEndpoints(
-        api_service="https://compass.llm.shopee.io/aenv-api-service",
-        mcp_proxy="https://compass.llm.shopee.io/aenv-mcp-proxy",
-        envhub="https://compass.llm.shopee.io/aenv-envhub",
+        api_service="https://compass.llm.shopee.io/astrolabe/aenv-api-service",
+        mcp_proxy="https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy",
+        envhub="https://compass.llm.shopee.io/astrolabe/aenv-envhub",
         compass="https://compass.llm.shopee.io",
     ),
     "test": AEnvEndpoints(
@@ -71,6 +78,31 @@ def build_runtime_urls_for_env(env: str) -> AEnvRuntimeURLs:
     )
 
 
+def build_runtime_urls_from_overrides(
+    control_url: Optional[str] = None,
+    data_url: Optional[str] = None,
+    *,
+    default_env: str = "live",
+) -> AEnvRuntimeURLs:
+    endpoints = get_aenv_endpoints(default_env)
+
+    if control_url:
+        derived_runtime_urls = build_runtime_urls_from_base_url(control_url)
+        control_base = derived_runtime_urls.control_url
+        data_base = _data_plane_base_url_from_runtime_urls(derived_runtime_urls)
+    else:
+        control_base = endpoints.api_service
+        data_base = endpoints.mcp_proxy
+
+    if data_url:
+        data_base = normalize_data_plane_base_url(data_url)
+
+    return _runtime_urls_from_service_bases(
+        api_service=control_base,
+        mcp_proxy=data_base,
+    )
+
+
 def build_runtime_urls_from_base_url(aenv_url: str) -> AEnvRuntimeURLs:
     explicit = (aenv_url or "").strip()
     if not explicit:
@@ -92,6 +124,44 @@ def build_runtime_urls_from_base_url(aenv_url: str) -> AEnvRuntimeURLs:
         reward_url=_make_local_port_url(explicit, "8081", "/task/reward"),
         functions_base_url=_make_local_port_url(explicit, "8081", "/functions"),
     )
+
+
+def normalize_data_plane_base_url(aenv_data_url: str) -> str:
+    explicit = (aenv_data_url or "").strip()
+    if not explicit:
+        raise ValueError("aenv_data_url must not be empty")
+
+    normalized = explicit
+    if "://" not in normalized:
+        if any(
+            token in normalized
+            for token in (
+                "/aenv-api-service",
+                "/aenv-mcp-proxy",
+                "/mcp",
+                "/functions",
+                "/task/reward",
+                "/health",
+            )
+        ):
+            normalized = f"https://{normalized}"
+        else:
+            normalized = f"http://{normalized}"
+
+    parsed = urlparse(normalized)
+    path = parsed.path.rstrip("/")
+    for suffix in _KNOWN_DATA_PLANE_SUFFIXES:
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+
+    updated = parsed._replace(
+        path=path,
+        params="",
+        query="",
+        fragment="",
+    )
+    return urlunparse(updated).rstrip("/")
 
 
 def _runtime_urls_from_service_bases(api_service: str, mcp_proxy: str) -> AEnvRuntimeURLs:
@@ -145,3 +215,7 @@ def _compose_service_url(root: tuple[str, str, str], service_segment: str) -> st
     else:
         path = f"/{service_segment}"
     return urlunparse((scheme, netloc, path, "", "", ""))
+
+
+def _data_plane_base_url_from_runtime_urls(runtime_urls: AEnvRuntimeURLs) -> str:
+    return runtime_urls.data_url.rsplit("/mcp", 1)[0]

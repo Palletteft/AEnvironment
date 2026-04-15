@@ -35,8 +35,8 @@ from fastmcp.client.transports import StreamableHttpTransport
 
 from aenv.client.scheduler_client import AEnvSchedulerClient
 from aenv.core.endpoints import (
-    build_runtime_urls_for_env,
     build_runtime_urls_from_base_url,
+    build_runtime_urls_from_overrides,
     resolve_aenv_env,
 )
 from aenv.core.exceptions import EnvironmentError, ShellSessionError, ToolError
@@ -138,6 +138,7 @@ class Environment:
         environment_variables: Optional[Dict[str, str]] = None,
         arguments: Optional[List[str]] = None,
         aenv_url: Optional[str] = None,
+        aenv_data_url: Optional[str] = None,
         timeout: float = 60.0,
         startup_timeout: float = 500.0,
         max_retries: int = 10,
@@ -158,7 +159,8 @@ class Environment:
             memory: Optional memory override for backends that support instance-level resources
             environment_variables: Optional environment variables set in envInstance
             arguments: Optional command line arguments for envInstance entrypoint
-            aenv_url: AEnv Scheduler URL (defaults to env var AENV_SYSTEM_URL)
+            aenv_url: AEnv control-plane URL (defaults to env var AENV_SYSTEM_URL)
+            aenv_data_url: AEnv data-plane URL (defaults to env var AENV_DATA_URL or the sibling MCP endpoint)
             timeout: Request timeout in seconds
             startup_timeout: Startup timeout in seconds
             max_retries: Maximum retry attempts for failed requests
@@ -182,16 +184,20 @@ class Environment:
 
         if self.dummy_instance_ip:
             runtime_urls = build_runtime_urls_from_base_url(self.dummy_instance_ip)
-        elif aenv_url:
-            runtime_urls = build_runtime_urls_from_base_url(aenv_url)
-        elif self.env is not None:
-            runtime_urls = build_runtime_urls_for_env(self.env)
         else:
-            configured_url = os.getenv("AENV_SYSTEM_URL")
-            if configured_url:
-                runtime_urls = build_runtime_urls_from_base_url(configured_url)
-            else:
-                runtime_urls = build_runtime_urls_for_env("live")
+            control_override = aenv_url
+            data_override = aenv_data_url
+            if self.env is None:
+                if control_override is None:
+                    control_override = os.getenv("AENV_SYSTEM_URL")
+                if data_override is None:
+                    data_override = os.getenv("AENV_DATA_URL")
+
+            runtime_urls = build_runtime_urls_from_overrides(
+                control_url=control_override,
+                data_url=data_override,
+                default_env=self.env or "live",
+            )
 
         self.aenv_control_url = runtime_urls.control_url
         self.aenv_data_url = runtime_urls.data_url

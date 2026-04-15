@@ -6,14 +6,16 @@ from click.testing import CliRunner
 from cli.cli import cli
 from cli.client.aenv_hub_client import AEnvHubClient
 from cli.cmds.login import _build_login_url
-from cli.utils.api_helpers import get_hub_base_url, get_system_url_raw
+from cli.utils.api_helpers import get_data_url_raw, get_hub_base_url, get_system_url_raw, make_api_url
 from cli.utils.cli_config import CLIConfig
 from cli.utils.runtime_env import set_runtime_env
 
 
-LIVE_API = "https://compass.llm.shopee.io/aenv-api-service"
-LIVE_ENVHUB = "https://compass.llm.shopee.io/aenv-envhub"
+LIVE_API = "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
+LIVE_DATA = "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy"
+LIVE_ENVHUB = "https://compass.llm.shopee.io/astrolabe/aenv-envhub"
 TEST_API = "https://compass.llm.test.shopee.io/aenv-api-service"
+TEST_DATA = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"
 TEST_ENVHUB = "https://compass.llm.test.shopee.io/aenv-envhub"
 
 
@@ -71,6 +73,39 @@ def test_runtime_env_override_takes_priority_for_system_url():
         assert get_system_url_raw() == TEST_API
 
 
+def test_get_data_url_raw_defaults_to_live():
+    mock_manager = _mock_config_manager()
+    with patch.dict("os.environ", {}, clear=True), patch(
+        "cli.utils.api_helpers.get_config_manager",
+        return_value=mock_manager,
+    ):
+        assert get_data_url_raw() == LIVE_DATA
+
+
+def test_runtime_env_override_takes_priority_for_data_url():
+    mock_manager = _mock_config_manager()
+    set_runtime_env("test")
+
+    with patch.dict("os.environ", {"AENV_DATA_URL": "https://custom.example.com/mcp"}, clear=True), patch(
+        "cli.utils.api_helpers.get_config_manager",
+        return_value=mock_manager,
+    ):
+        assert get_data_url_raw() == TEST_DATA
+
+
+def test_get_data_url_raw_derives_from_explicit_system_url():
+    mock_manager = _mock_config_manager()
+
+    with patch.dict("os.environ", {}, clear=True), patch(
+        "cli.utils.api_helpers.get_config_manager",
+        return_value=mock_manager,
+    ):
+        assert (
+            get_data_url_raw("https://compass.llm.shopee.io/astrolabe/aenv-api-service")
+            == LIVE_DATA
+        )
+
+
 def test_get_hub_base_url_uses_runtime_env_override():
     mock_manager = _mock_config_manager()
     set_runtime_env("test")
@@ -121,6 +156,13 @@ def test_hub_client_singleton_refreshes_when_runtime_env_changes():
     assert client_test.base_url == TEST_ENVHUB + "/"
     assert client_live.base_url == LIVE_ENVHUB + "/"
     assert client_live is not client_test
+
+
+def test_make_api_url_returns_data_plane_base_for_8081():
+    assert (
+        make_api_url("https://compass.llm.shopee.io/astrolabe/aenv-api-service", port=8081)
+        == LIVE_DATA
+    )
 
 
 def test_cli_root_env_option_propagates_to_hub_client():
