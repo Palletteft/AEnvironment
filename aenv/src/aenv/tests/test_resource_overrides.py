@@ -42,7 +42,7 @@ async def test_scheduler_client_create_env_instance_includes_resource_overrides(
 
 @pytest.mark.asyncio
 async def test_environment_create_env_instance_passes_resource_overrides():
-    env = Environment("demo@1.0.0", cpu="2C", memory="4Gi")
+    env = Environment("demo@1.0.0", instance_id="", cpu="2C", memory="4Gi")
     env._client = AsyncMock()
     env._client.create_env_instance.return_value = EnvInstance(
         id="instance-1",
@@ -67,3 +67,12 @@ async def test_environment_create_env_instance_passes_resource_overrides():
         ttl="30m",
         owner=None,
     )
+    assert env.instance_id == "instance-1"
+    assert env._owns_instance is True
+
+
+def test_environment_normalizes_blank_instance_id():
+    env = Environment("demo@1.0.0", instance_id="   ")
+
+    assert env.instance_id is None
+    assert env._owns_instance is True

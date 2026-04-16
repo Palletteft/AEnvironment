@@ -104,6 +104,14 @@ def split_env_name_version(env_name: str) -> Tuple[str, str]:
         return parts[0], parts[1]
 
 
+def normalize_instance_id(instance_id: Optional[str]) -> Optional[str]:
+    """Normalize blank instance IDs to None for create-instance flows."""
+    if isinstance(instance_id, str):
+        normalized = instance_id.strip()
+        return normalized or None
+    return instance_id
+
+
 class ToolResult:
     """Result of a tool execution."""
 
@@ -171,8 +179,8 @@ class Environment:
         """
         self.env_name = env_name
         self.datasource = datasource
-        self.instance_id = instance_id
-        self._owns_instance = instance_id is None
+        self.instance_id = normalize_instance_id(instance_id)
+        self._owns_instance = self.instance_id is None
         self.cpu = cpu
         self.memory = memory
         self.environment_variables = environment_variables or {}
@@ -267,6 +275,7 @@ class Environment:
                     created_at=now_str,
                     updated_at=now_str,
                 )
+                self.instance_id = self._instance.id
                 await self._wait_for_healthy()
                 self._initialized = True
                 return
@@ -1136,6 +1145,7 @@ class Environment:
             )
 
             self._instance = instance
+            self.instance_id = instance.id
             await self._wait_for_healthy()
         except Exception as e:
             logger.error(
@@ -1180,6 +1190,7 @@ class Environment:
                 ttl=self.ttl,
                 owner=self.owner,
             )
+            self.instance_id = self._instance.id
             logger.info(
                 f"{self._log_prefix()} Environment instance created with ID: {self._instance.id}"
             )
