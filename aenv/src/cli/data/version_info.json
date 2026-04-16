@@ -1,14 +1,14 @@
 {
-  "version": "0.1.63",
+  "version": "0.1.64",
   "source": "pypi",
-  "build_version": "0.1.63",
-  "build_commit": "9350dca",
-  "build_date": "2026-04-15T16:48:02.164831",
-  "build_branch": "codex/release-live-mcp-hotfix",
+  "build_version": "0.1.64",
+  "build_commit": "3fe6cc2",
+  "build_date": "2026-04-16T11:01:41.106010",
+  "build_branch": "main",
   "python_version": "3.13.5",
   "build_host": "F0YF3CYP4R",
-  "git_commit": "9350dca",
-  "git_branch": "codex/release-live-mcp-hotfix",
-  "git_date": "2026-04-15 16:47:47 +0800",
+  "git_commit": "3fe6cc2",
+  "git_branch": "main",
+  "git_date": "2026-04-16 10:58:44 +0800",
   "dirty": true
 }
