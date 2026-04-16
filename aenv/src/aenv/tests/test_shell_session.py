@@ -467,20 +467,11 @@ class TestShellSession:
             await session.wait(timeout=1.0)
 
     @pytest.mark.asyncio
-    async def test_send_restarts_shell_when_reconnect_reports_pid_not_found(
-        self, monkeypatch
-    ):
+    async def test_send_fails_when_reconnect_reports_pid_not_found(self):
         handle = FakePtyHandle()
         handle.stream_error = "EOF"
         backend = FakePtyBackend(handle)
         backend.connect_errors.append(RuntimeError("process with pid 123 not found"))
-        replacement = FakePtyHandle(pid=456)
-        backend.create_handles.append(replacement)
-
-        async def fake_bootstrap(self):
-            return None
-
-        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
 
         session = ShellSession(
             object(),
@@ -499,110 +490,8 @@ class TestShellSession:
         )
         session._bind_handle(handle)
 
-        await session.send("pwd")
-
-        assert len(backend.connect_calls) == 1
-        assert len(backend.create_calls) == 1
-        assert backend.create_calls[0]["cwd"] == "/tmp"
-        assert session.pid == 456
-        assert session._handle is replacement
-        handle.disconnect.assert_awaited_once()
-        assert backend.sent_inputs[0][0] == 456
-
-    @pytest.mark.asyncio
-    async def test_send_restarts_shell_when_send_input_returns_http_500_with_pid_error(
-        self, monkeypatch
-    ):
-        """Reproduces the real-world scenario: api-service returns HTTP 500 with
-        JSON body {"error": "failed to send pty input: not_found: process with pid 83 not found"}.
-        _raise_for_status embeds the detail into the exception message so the
-        restartable check can match "process with pid" + "not found"."""
-        import httpx
-
-        handle = FakePtyHandle()
-        backend = FakePtyBackend(handle)
-        mock_request = httpx.Request("POST", f"http://test/pty/{handle.pid}/input")
-        mock_response = httpx.Response(500, request=mock_request)
-        backend.send_errors.append(
-            httpx.HTTPStatusError(
-                "HTTP 500: failed to send pty input: not_found: process with pid 123 not found",
-                request=mock_request,
-                response=mock_response,
-            )
-        )
-        replacement = FakePtyHandle(pid=789)
-        backend.create_handles.append(replacement)
-
-        async def fake_bootstrap(self):
-            return None
-
-        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
-
-        session = ShellSession(
-            object(),
-            ShellSessionState(
-                env_name="demo@1.0.0",
-                instance_id="sbx-1",
-                sandbox_id="sbx-1",
-                pty_pid=handle.pid,
-                user="user",
-                cwd="/workspace",
-                cols=100,
-                rows=30,
-            ),
-            backend,
-            handle,
-        )
-        session._bind_handle(handle)
-
-        await session.send("pwd")
-
-        assert len(backend.create_calls) == 1
-        assert session.pid == 789
-        assert session._handle is replacement
-        handle.disconnect.assert_awaited_once()
-        assert backend.sent_inputs[0][0] == 789
-
-    @pytest.mark.asyncio
-    async def test_send_restarts_shell_when_send_input_reports_pid_not_found(
-        self, monkeypatch
-    ):
-        handle = FakePtyHandle()
-        backend = FakePtyBackend(handle)
-        backend.send_errors.append(RuntimeError("process with pid 123 not found"))
-        replacement = FakePtyHandle(pid=789)
-        backend.create_handles.append(replacement)
-
-        async def fake_bootstrap(self):
-            return None
-
-        monkeypatch.setattr(ShellSession, "_bootstrap_shell", fake_bootstrap)
-
-        session = ShellSession(
-            object(),
-            ShellSessionState(
-                env_name="demo@1.0.0",
-                instance_id="sbx-1",
-                sandbox_id="sbx-1",
-                pty_pid=handle.pid,
-                user="user",
-                cwd="/workspace",
-                cols=100,
-                rows=30,
-            ),
-            backend,
-            handle,
-        )
-        session._bind_handle(handle)
-
-        await session.send("pwd")
-
-        assert len(backend.create_calls) == 1
-        assert backend.create_calls[0]["cwd"] == "/workspace"
-        assert session.pid == 789
-        assert session._handle is replacement
-        handle.disconnect.assert_awaited_once()
-        assert backend.sent_inputs[0][0] == 789
+        with pytest.raises(ShellSessionError, match="output stream interruption"):
+            await session.send("pwd")
 
     @pytest.mark.asyncio
     async def test_detach_does_not_kill_pty(self):

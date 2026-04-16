@@ -33,9 +33,9 @@ class AEnvRuntimeURLs:
 
 _ENDPOINTS_BY_ENV = {
     "live": AEnvEndpoints(
-        api_service="https://compass.llm.shopee.io/astrolabe/aenv-api-service",
-        mcp_proxy="https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy",
-        envhub="https://compass.llm.shopee.io/astrolabe/aenv-envhub",
+        api_service="https://compass.llm.shopee.io/aenv-api-service",
+        mcp_proxy="https://compass.llm.shopee.io/aenv-mcp-proxy",
+        envhub="https://compass.llm.shopee.io/aenv-envhub",
         compass="https://compass.llm.shopee.io",
     ),
     "test": AEnvEndpoints(

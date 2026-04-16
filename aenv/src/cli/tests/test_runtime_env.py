@@ -11,9 +11,9 @@ from cli.utils.cli_config import CLIConfig
 from cli.utils.runtime_env import set_runtime_env
 
 
-LIVE_API = "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
-LIVE_DATA = "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy"
-LIVE_ENVHUB = "https://compass.llm.shopee.io/astrolabe/aenv-envhub"
+LIVE_API = "https://compass.llm.shopee.io/aenv-api-service"
+LIVE_DATA = "https://compass.llm.shopee.io/aenv-mcp-proxy"
+LIVE_ENVHUB = "https://compass.llm.shopee.io/aenv-envhub"
 TEST_API = "https://compass.llm.test.shopee.io/aenv-api-service"
 TEST_DATA = "https://compass.llm.test.shopee.io/aenv-mcp-proxy"
 TEST_ENVHUB = "https://compass.llm.test.shopee.io/aenv-envhub"
@@ -102,7 +102,7 @@ def test_get_data_url_raw_derives_from_explicit_system_url():
     ):
         assert (
             get_data_url_raw("https://compass.llm.shopee.io/astrolabe/aenv-api-service")
-            == LIVE_DATA
+            == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy"
         )
 
 
@@ -161,7 +161,7 @@ def test_hub_client_singleton_refreshes_when_runtime_env_changes():
 def test_make_api_url_returns_data_plane_base_for_8081():
     assert (
         make_api_url("https://compass.llm.shopee.io/astrolabe/aenv-api-service", port=8081)
-        == LIVE_DATA
+        == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy"
     )
 
 

@@ -41,11 +41,6 @@ RETRYABLE_STREAM_MARKERS = (
     "pty output stream closed unexpectedly",
     "readerror",
 )
-RESTARTABLE_SESSION_MARKERS = (
-    "process with pid",
-    "no such process",
-    "http status 404",
-)
 SHELL_BOOTSTRAP_COMMAND = (
     "unset PROMPT_COMMAND; "
     "export PS0='' PS1='' PS2='' PS4=''; "
@@ -67,15 +62,6 @@ def _is_retryable_stream_error(message: Optional[str]) -> bool:
 
     return any(marker in lowered for marker in RETRYABLE_STREAM_MARKERS)
 
-
-def _is_restartable_session_error(message: Optional[str]) -> bool:
-    if not message:
-        return False
-
-    lowered = message.lower()
-    if "process with pid" in lowered and "not found" in lowered:
-        return True
-    return any(marker in lowered for marker in RESTARTABLE_SESSION_MARKERS)
 
 
 @dataclass
@@ -250,30 +236,25 @@ class ShellSession:
 
         command_body = text if text.endswith("\n") else f"{text}\n"
 
-        for attempt in range(2):
-            await self._ensure_alive()
-            marker = uuid.uuid4().hex
-            command_text = (
-                command_body + f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
+        await self._ensure_alive()
+        marker = uuid.uuid4().hex
+        command_text = (
+            command_body + f"printf '\\n{MARKER_PREFIX}:{marker}:%s\\n' \"$?\"\n"
+        )
+
+        self._pending_marker = marker
+        self._pending_start_offset = len(self._buffer)
+
+        try:
+            await self._backend.send_pty_input(
+                self.pid, command_text.encode("utf-8")
             )
-
-            self._pending_marker = marker
-            self._pending_start_offset = len(self._buffer)
-
-            try:
-                await self._backend.send_pty_input(
-                    self.pid, command_text.encode("utf-8")
-                )
-                return
-            except Exception as exc:
-                self._pending_marker = None
-                self._pending_start_offset = None
-                if attempt == 0 and _is_restartable_session_error(str(exc)):
-                    await self._restart_shell()
-                    continue
-                raise ShellSessionError(
-                    f"Failed to send input to shell session '{self.pid}': {exc}"
-                ) from exc
+        except Exception as exc:
+            self._pending_marker = None
+            self._pending_start_offset = None
+            raise ShellSessionError(
+                f"Failed to send input to shell session '{self.pid}': {exc}"
+            ) from exc
 
     async def wait(self, timeout: Optional[float] = None) -> ShellResult:
         if self._closed:
@@ -418,20 +399,11 @@ class ShellSession:
             raise ShellSessionError(
                 f"Shell session is no longer running (exit_code={self._handle.exit_code})"
             )
-        try:
-            if await self._reconnect_stream_if_needed():
-                return
-        except ShellSessionError as exc:
-            if _is_restartable_session_error(str(exc)):
-                await self._restart_shell()
-                return
-            raise
+        if await self._reconnect_stream_if_needed():
+            return
 
         stream_error = getattr(self._handle, "stream_error", None)
         if stream_error:
-            if _is_restartable_session_error(stream_error):
-                await self._restart_shell()
-                return
             raise ShellSessionError(
                 f"Shell session output stream failed: {stream_error}"
             )
@@ -474,53 +446,6 @@ class ShellSession:
 
             self._data_event.set()
             return True
-
-    async def _restart_shell(self) -> None:
-        if self._closed:
-            raise ShellSessionError("Shell session is already closed")
-
-        async with self._reconnect_lock:
-            if self._closed:
-                raise ShellSessionError("Shell session is already closed")
-
-            old_handle = self._handle
-            buffered_data: list[bytes] = []
-            try:
-                handle = await self._backend.create_pty(
-                    PtySize(rows=self._state.rows, cols=self._state.cols),
-                    buffered_data.append,
-                    user=self._state.user,
-                    cwd=self._state.cwd,
-                )
-            except Exception as exc:
-                raise ShellSessionError(
-                    f"Failed to restart shell session '{self.pid}' after PTY expiration: {exc}"
-                ) from exc
-
-            self._state.pty_pid = handle.pid
-            self._buffer.clear()
-            self._data_event.clear()
-            self._pending_marker = None
-            self._pending_start_offset = None
-            self._bind_handle(handle)
-            for chunk in buffered_data:
-                await self._on_pty_data(chunk)
-
-            try:
-                await old_handle.disconnect()
-            except Exception:
-                pass
-
-            try:
-                await self._bootstrap_shell()
-            except Exception:
-                with suppress(Exception):
-                    await self._backend.kill_pty(handle.pid)
-                with suppress(Exception):
-                    await handle.disconnect()
-                raise
-
-            self._data_event.set()
 
     def _find_marker(self, marker_bytes: bytes) -> Optional[tuple[bytes, int, int]]:
         if self._pending_start_offset is None:
