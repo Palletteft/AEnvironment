@@ -1,4 +1,6 @@
+import aenv.core.endpoints as endpoints_module
 from aenv.core.endpoints import (
+    AEnvEndpoints,
     build_runtime_urls_for_env,
     build_runtime_urls_from_base_url,
     build_runtime_urls_from_overrides,
@@ -117,3 +119,26 @@ def test_environment_uses_separate_system_and_data_env_vars(monkeypatch):
 
     assert env.aenv_control_url == "https://proxy.example.com/aenv-api-service"
     assert env.aenv_data_url == "https://mcp.example.com/custom/aenv-mcp-proxy/mcp"
+
+
+def test_environment_derives_live_data_url_from_control_url_when_preset_is_misconfigured(
+    monkeypatch,
+):
+    monkeypatch.delenv("AENV_SYSTEM_URL", raising=False)
+    monkeypatch.delenv("AENV_DATA_URL", raising=False)
+    monkeypatch.delenv("DUMMY_INSTANCE_IP", raising=False)
+    monkeypatch.setitem(
+        endpoints_module._ENDPOINTS_BY_ENV,
+        "live",
+        AEnvEndpoints(
+            api_service="https://compass.llm.shopee.io/astrolabe/aenv-api-service",
+            mcp_proxy="https://compass.llm.test.shopee.io/aenv-mcp-proxy",
+            envhub="https://compass.llm.shopee.io/astrolabe/aenv-envhub",
+            compass="https://compass.llm.shopee.io",
+        ),
+    )
+
+    env = Environment("demo@1.0.0")
+
+    assert env.aenv_control_url == "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
+    assert env.aenv_data_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/mcp"

@@ -72,10 +72,7 @@ def resolve_aenv_env(explicit_env: Optional[str], default_env: str = "live") -> 
 
 def build_runtime_urls_for_env(env: str) -> AEnvRuntimeURLs:
     endpoints = get_aenv_endpoints(env)
-    return _runtime_urls_from_service_bases(
-        api_service=endpoints.api_service,
-        mcp_proxy=endpoints.mcp_proxy,
-    )
+    return build_runtime_urls_from_base_url(endpoints.api_service)
 
 
 def build_runtime_urls_from_overrides(
@@ -91,8 +88,9 @@ def build_runtime_urls_from_overrides(
         control_base = derived_runtime_urls.control_url
         data_base = _data_plane_base_url_from_runtime_urls(derived_runtime_urls)
     else:
-        control_base = endpoints.api_service
-        data_base = endpoints.mcp_proxy
+        derived_runtime_urls = build_runtime_urls_from_base_url(endpoints.api_service)
+        control_base = derived_runtime_urls.control_url
+        data_base = _data_plane_base_url_from_runtime_urls(derived_runtime_urls)
 
     if data_url:
         data_base = normalize_data_plane_base_url(data_url)
