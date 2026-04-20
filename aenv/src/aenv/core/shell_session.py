@@ -40,6 +40,8 @@ RETRYABLE_STREAM_MARKERS = (
     "stream terminated by rst_stream",
     "pty output stream closed unexpectedly",
     "readerror",
+    "incomplete chunked read",
+    "peer closed connection without sending complete message body",
 )
 SHELL_BOOTSTRAP_COMMAND = (
     "unset PROMPT_COMMAND; "
