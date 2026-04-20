@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 )
@@ -151,5 +152,59 @@ func TestSandboxToolDispatcher_WriteFilesRejectsMissingContent(t *testing.T) {
 	}
 	if result == nil || !result.IsError {
 		t.Fatalf("expected tool error result for missing batch content, got %#v", result)
+	}
+}
+
+func TestSandboxRegistryLazyConnectTimeoutSeconds_UsesRemainingLifetime(t *testing.T) {
+	now := time.Date(2026, time.April, 20, 12, 0, 0, 0, time.UTC)
+	registry := &SandboxRegistry{
+		connectionConfig: sandbox.ConnectionConfig{},
+		now: func() time.Time {
+			return now
+		},
+		sandboxInfo: func(_ string, _ sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error) {
+			return &sandbox.SandboxInfo{
+				EndAt: now.Add(3599*time.Second + 100*time.Millisecond),
+			}, nil
+		},
+	}
+
+	got := registry.lazyConnectTimeoutSeconds("sb-1")
+	if got != 3600 {
+		t.Fatalf("expected remaining timeout 3600, got %d", got)
+	}
+}
+
+func TestSandboxRegistryLazyConnectTimeoutSeconds_AtLeastOneSecond(t *testing.T) {
+	now := time.Date(2026, time.April, 20, 12, 0, 0, 0, time.UTC)
+	registry := &SandboxRegistry{
+		connectionConfig: sandbox.ConnectionConfig{},
+		now: func() time.Time {
+			return now
+		},
+		sandboxInfo: func(_ string, _ sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error) {
+			return &sandbox.SandboxInfo{
+				EndAt: now.Add(-5 * time.Second),
+			}, nil
+		},
+	}
+
+	got := registry.lazyConnectTimeoutSeconds("sb-1")
+	if got != 1 {
+		t.Fatalf("expected minimum timeout 1, got %d", got)
+	}
+}
+
+func TestSandboxRegistryLazyConnectTimeoutSeconds_FallsBackToDefault(t *testing.T) {
+	registry := &SandboxRegistry{
+		connectionConfig: sandbox.ConnectionConfig{},
+		sandboxInfo: func(_ string, _ sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error) {
+			return nil, fmt.Errorf("boom")
+		},
+	}
+
+	got := registry.lazyConnectTimeoutSeconds("sb-1")
+	if got != sandbox.DefaultSandboxTimeout {
+		t.Fatalf("expected fallback timeout %d, got %d", sandbox.DefaultSandboxTimeout, got)
 	}
 }

@@ -24,6 +24,7 @@ type SandboxEnvInstanceService struct {
 	connectionConfig sandbox.ConnectionConfig
 	Registry         *SandboxRegistry
 	Store            SandboxStore
+	getSandboxInfo   func(string, sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error)
 
 	// Local hot cache for live SDK objects (not serializable).
 	mu        sync.RWMutex
@@ -36,6 +37,7 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *Sa
 	svc := &SandboxEnvInstanceService{
 		connectionConfig: config,
 		Store:            store,
+		getSandboxInfo:   sandbox.GetSandboxInfo,
 		sandboxes:        make(map[string]sandbox.Sandbox),
 	}
 	svc.Registry = NewSandboxRegistry(store, config)
@@ -48,6 +50,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 
 	template := s.resolveTemplate(req)
 	timeout := s.resolveTimeout(req)
+	requestedTTL := s.resolveTTLString(req)
 	envVars := s.resolveEnvVars(req)
 	servicePort := s.resolveServicePort(req)
 
@@ -133,6 +136,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		EnvVersion:    req.Version,
 		Owner:         owner,
 		CreatedAt:     time.Now(),
+		TTL:           requestedTTL,
 		Template:      template,
 		McpURL:        mcpURL,
 		ServicePort:   servicePort,
@@ -184,7 +188,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 }
 
 func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstance, error) {
-	info, err := sandbox.GetSandboxInfo(id, s.connectionConfig)
+	info, err := s.getSandboxInfo(id, s.connectionConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get sandbox info: %w", err)
 	}
@@ -205,10 +209,14 @@ func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstan
 	if stored, err := s.Store.Get(context.Background(), id); err == nil && stored != nil {
 		instance.Env = &backend.Env{Name: stored.EnvName, Version: stored.EnvVersion}
 		instance.Owner = stored.Owner
+		instance.TTL = stored.TTL
 		if stored.McpURL != "" {
 			instance.McpURL = stored.McpURL
 			instance.IP = stored.McpURL
 		}
+	}
+	if instance.TTL == "" {
+		instance.TTL = ttlStringFromSandboxInfo(info)
 	}
 
 	return instance, nil
@@ -260,6 +268,7 @@ func (s *SandboxEnvInstanceService) ListEnvInstances(envName string) ([]*models.
 			Status:    models.EnvInstanceStatusRunning.String(),
 			CreatedAt: info.CreatedAt.Format("2006-01-02 15:04:05"),
 			UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
+			TTL:       info.TTL,
 			Owner:     info.Owner,
 		})
 	}
@@ -325,6 +334,26 @@ func (s *SandboxEnvInstanceService) resolveTimeout(env *backend.Env) int {
 		}
 	}
 	return 300
+}
+
+func (s *SandboxEnvInstanceService) resolveTTLString(env *backend.Env) string {
+	if dc := env.DeployConfig; dc != nil {
+		if ttl, ok := dc["ttl"].(string); ok {
+			return ttl
+		}
+	}
+	return ""
+}
+
+func ttlStringFromSandboxInfo(info *sandbox.SandboxInfo) string {
+	if info == nil {
+		return ""
+	}
+	duration := info.EndAt.Sub(info.StartedAt).Round(time.Second)
+	if duration <= 0 {
+		return ""
+	}
+	return duration.String()
 }
 
 func (s *SandboxEnvInstanceService) resolveEnvVars(env *backend.Env) map[string]string {

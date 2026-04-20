@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	backend "envhub/models"
 
@@ -77,6 +79,21 @@ func TestResolveTimeout_InvalidTTL(t *testing.T) {
 	env := &backend.Env{DeployConfig: map[string]interface{}{"ttl": "bad"}}
 	if got := svc.resolveTimeout(env); got != 300 {
 		t.Errorf("expected 300 for invalid ttl, got %d", got)
+	}
+}
+
+func TestResolveTTLString_FromDeployConfig(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{DeployConfig: map[string]interface{}{"ttl": "60m"}}
+	if got := svc.resolveTTLString(env); got != "60m" {
+		t.Errorf("expected 60m, got %q", got)
+	}
+}
+
+func TestResolveTTLString_DefaultEmpty(t *testing.T) {
+	svc := newTestSandboxService()
+	if got := svc.resolveTTLString(&backend.Env{}); got != "" {
+		t.Errorf("expected empty ttl, got %q", got)
 	}
 }
 
@@ -332,5 +349,99 @@ func TestCreateOptionsBuilding(t *testing.T) {
 	image := env.GetImage()
 	if image != "harbor.example.com/sandbox-demo:1.1.0" {
 		t.Errorf("image: expected harbor url, got %q", image)
+	}
+}
+
+func TestGetEnvInstance_UsesStoredTTL(t *testing.T) {
+	store := NewMemorySandboxStore()
+	if err := store.Save(context.Background(), "sb-1", &SandboxInstanceInfo{
+		EnvName:    "sandbox-demo",
+		EnvVersion: "1.0.0",
+		Owner:      "tester",
+		TTL:        "60m",
+		McpURL:     "https://sandbox.example.com/mcp",
+	}, time.Hour); err != nil {
+		t.Fatalf("store save failed: %v", err)
+	}
+
+	svc := newTestSandboxService()
+	svc.Store = store
+	svc.getSandboxInfo = func(_ string, _ sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error) {
+		return &sandbox.SandboxInfo{
+			SandboxID:     "sb-1",
+			SandboxDomain: "sandbox.example.com",
+			StartedAt:     time.Date(2026, time.April, 20, 8, 0, 0, 0, time.UTC),
+			EndAt:         time.Date(2026, time.April, 20, 9, 0, 0, 0, time.UTC),
+			State:         sandbox.SandboxStateRunning,
+		}, nil
+	}
+
+	instance, err := svc.GetEnvInstance("sb-1")
+	if err != nil {
+		t.Fatalf("GetEnvInstance failed: %v", err)
+	}
+	if instance.TTL != "60m" {
+		t.Fatalf("expected TTL 60m, got %q", instance.TTL)
+	}
+	if instance.McpURL != "https://sandbox.example.com/mcp" {
+		t.Fatalf("expected MCP URL from store, got %q", instance.McpURL)
+	}
+}
+
+func TestGetEnvInstance_FallsBackToSandboxLifetimeWhenStoredTTLIsMissing(t *testing.T) {
+	store := NewMemorySandboxStore()
+	if err := store.Save(context.Background(), "sb-1", &SandboxInstanceInfo{
+		EnvName:    "sandbox-demo",
+		EnvVersion: "1.0.0",
+		Owner:      "tester",
+	}, time.Hour); err != nil {
+		t.Fatalf("store save failed: %v", err)
+	}
+
+	svc := newTestSandboxService()
+	svc.Store = store
+	svc.getSandboxInfo = func(_ string, _ sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error) {
+		return &sandbox.SandboxInfo{
+			SandboxID:     "sb-1",
+			SandboxDomain: "sandbox.example.com",
+			StartedAt:     time.Date(2026, time.April, 20, 8, 0, 0, 0, time.UTC),
+			EndAt:         time.Date(2026, time.April, 20, 9, 0, 0, 0, time.UTC),
+			State:         sandbox.SandboxStateRunning,
+		}, nil
+	}
+
+	instance, err := svc.GetEnvInstance("sb-1")
+	if err != nil {
+		t.Fatalf("GetEnvInstance failed: %v", err)
+	}
+	if instance.TTL != "1h0m0s" {
+		t.Fatalf("expected derived TTL 1h0m0s, got %q", instance.TTL)
+	}
+}
+
+func TestListEnvInstances_UsesStoredTTL(t *testing.T) {
+	store := NewMemorySandboxStore()
+	if err := store.Save(context.Background(), "sb-1", &SandboxInstanceInfo{
+		EnvName:    "sandbox-demo",
+		EnvVersion: "1.0.0",
+		Owner:      "tester",
+		TTL:        "60m",
+		CreatedAt:  time.Date(2026, time.April, 20, 8, 0, 0, 0, time.UTC),
+	}, time.Hour); err != nil {
+		t.Fatalf("store save failed: %v", err)
+	}
+
+	svc := newTestSandboxService()
+	svc.Store = store
+
+	instances, err := svc.ListEnvInstances("sandbox-demo")
+	if err != nil {
+		t.Fatalf("ListEnvInstances failed: %v", err)
+	}
+	if len(instances) != 1 {
+		t.Fatalf("expected 1 instance, got %d", len(instances))
+	}
+	if instances[0].TTL != "60m" {
+		t.Fatalf("expected TTL 60m, got %q", instances[0].TTL)
 	}
 }

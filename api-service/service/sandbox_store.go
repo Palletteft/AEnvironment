@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-redis/redis/v8"
 	log "api-service/logger"
+	"github.com/go-redis/redis/v8"
 )
 
 const (
@@ -22,6 +22,7 @@ type SandboxInstanceInfo struct {
 	EnvVersion    string            `json:"env_version"`
 	Owner         string            `json:"owner"`
 	CreatedAt     time.Time         `json:"created_at"`
+	TTL           string            `json:"ttl,omitempty"`
 	Template      string            `json:"template"`
 	McpURL        string            `json:"mcp_url"`
 	ServicePort   int               `json:"service_port"`

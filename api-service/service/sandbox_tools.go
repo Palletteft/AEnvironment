@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -198,6 +199,8 @@ type SandboxRegistry struct {
 	store            SandboxStore
 	connectionConfig sandbox.ConnectionConfig
 	readinessProbe   SandboxReadinessProbe
+	sandboxInfo      func(string, sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error)
+	now              func() time.Time
 }
 
 func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig) *SandboxRegistry {
@@ -206,6 +209,8 @@ func NewSandboxRegistry(store SandboxStore, connConfig sandbox.ConnectionConfig)
 		store:            store,
 		connectionConfig: sandbox.FillDefaultConnectionConfig(connConfig),
 		readinessProbe:   WaitForSandboxReadyWithPollInterval,
+		sandboxInfo:      sandbox.GetSandboxInfo,
+		now:              time.Now,
 	}
 }
 
@@ -245,7 +250,8 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	sb, err := sandbox.Connect(ctx, sandboxID, 0, r.connectionConfig)
+	connectTimeout := r.lazyConnectTimeoutSeconds(sandboxID)
+	sb, err := sandbox.Connect(ctx, sandboxID, connectTimeout, r.connectionConfig)
 	if err != nil {
 		log.Warnf("lazy connect to sandbox %s failed, cleaning store: %v", sandboxID, err)
 		_ = r.store.Delete(context.Background(), sandboxID)
@@ -279,6 +285,32 @@ func (r *SandboxRegistry) lazyLoad(sandboxID string) *sandboxEntry {
 
 	log.Infof("lazy loaded sandbox %s from store (template=%s)", sandboxID, info.Template)
 	return entry
+}
+
+func (r *SandboxRegistry) lazyConnectTimeoutSeconds(sandboxID string) int {
+	if r.sandboxInfo == nil {
+		return sandbox.DefaultSandboxTimeout
+	}
+
+	info, err := r.sandboxInfo(sandboxID, r.connectionConfig)
+	if err != nil {
+		log.Warnf("failed to get sandbox info for lazy connect %s, falling back to default timeout: %v", sandboxID, err)
+		return sandbox.DefaultSandboxTimeout
+	}
+	if info == nil {
+		return sandbox.DefaultSandboxTimeout
+	}
+
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+
+	remaining := int(math.Ceil(info.EndAt.Sub(now()).Seconds()))
+	if remaining < 1 {
+		return 1
+	}
+	return remaining
 }
 
 func (r *SandboxRegistry) SetReadinessProbe(probe SandboxReadinessProbe) {
