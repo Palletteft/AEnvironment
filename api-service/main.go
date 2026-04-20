@@ -44,6 +44,13 @@ var (
 	cleanupInterval      string
 )
 
+func defaultBackendAddr() string {
+	if appconfig.IsInLive() {
+		return "https://compass.llm.shopee.io/aenv-envhub/"
+	}
+	return "https://compass.llm.test.shopee.io/aenv-envhub/"
+}
+
 func init() {
 	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
@@ -98,8 +105,8 @@ func main() {
 		sbAPIURL = appconfig.AppCf.SandboxConfig.APIURL
 	}
 
-	// Backend addr from config center, with default
-	backendAddr := "https://compass.llm.test.shopee.io/aenv-envhub/"
+	// Backend addr from config center, with env-aware default
+	backendAddr := defaultBackendAddr()
 	if appconfig.AppCf.BackendConfig != nil && appconfig.AppCf.BackendConfig.Addr != "" {
 		backendAddr = appconfig.AppCf.BackendConfig.Addr
 	}
