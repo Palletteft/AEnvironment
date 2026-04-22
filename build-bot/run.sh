@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${BUILD_BOT_PORT:-8089}"
-WORKERS="${BUILD_BOT_WORKERS:-5}"
+WORKERS="${BUILD_BOT_WORKERS:-10}"
 WORK_DIR="${BUILD_BOT_WORK_DIR:-${ROOT_DIR}/workspace}"
 STORE_DIR="${BUILD_BOT_STORE_DIR:-${ROOT_DIR}/tasks}"
 ENVHUB_BASE="${BUILD_BOT_ENVHUB:-https://compass.llm.test.shopee.io/aenv-envhub}"

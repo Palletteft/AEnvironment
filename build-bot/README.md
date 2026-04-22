@@ -14,7 +14,7 @@ Useful environment variables:
 
 - `BUILD_BOT_PORT`
 - `BUILD_BOT_WORKERS`
-  On the current 8 vCPU / 15 GiB production host, start with `5`.
+  The current default is `10`. Adjust it via the env file if the host or workload changes.
 - `BUILD_BOT_WORK_DIR`
 - `BUILD_BOT_STORE_DIR`
 - `BUILD_BOT_ENVHUB`

@@ -15,7 +15,7 @@ import (
 
 func main() {
 	port := flag.Int("port", 8089, "HTTP server port")
-	workers := flag.Int("workers", 5, "Number of concurrent build workers")
+	workers := flag.Int("workers", 10, "Number of concurrent build workers")
 	workDir := flag.String("work-dir", "./workspace", "Working directory for builds")
 	storeDir := flag.String("store-dir", "./tasks", "Directory to persist task state")
 	envhubBase := flag.String("envhub", "https://compass.llm.test.shopee.io/aenv-envhub", "Envhub backend base URL (e.g. http://envhub.internal), leave empty to use direct HTTP download")
