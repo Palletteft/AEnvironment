@@ -16,9 +16,11 @@
 Tests for AEnv environment functionality.
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from mcp.types import TextContent
 
 from aenv.core.environment import Environment, ToolResult
 from aenv.core.exceptions import EnvironmentError, ToolError
@@ -135,6 +137,31 @@ class TestEnvironment:
         assert isinstance(result, ToolResult)
         assert result.isError is False
         assert len(result.content) == 1
+
+    @pytest.mark.asyncio
+    async def test_call_tool_preserves_empty_text_content(self):
+        """Empty TextContent should stay empty instead of falling back to repr(item)."""
+        env = Environment(
+            "test-env",
+            aenv_url="http://test.com",
+            aenv_data_url="http://test.com/mcp",
+        )
+        env._initialized = True
+
+        mock_mcp_client = AsyncMock()
+        mock_mcp_client.__aenter__.return_value = mock_mcp_client
+        mock_mcp_client.__aexit__.return_value = False
+        mock_mcp_client.call_tool_mcp.return_value = SimpleNamespace(
+            content=[TextContent(type="text", text="")],
+            isError=False,
+        )
+
+        with patch.object(env, "_get_mcp_client", AsyncMock(return_value=mock_mcp_client)):
+            result = await env.call_tool("sandbox_execute_command", {"command": "true"})
+
+        assert result.is_error is False
+        assert result.content == [{"type": "text", "text": ""}]
+        assert env._extract_text_content(result) == ""
 
     @pytest.mark.asyncio
     async def test_call_tool_not_found(self, mock_client):

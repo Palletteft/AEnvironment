@@ -735,8 +735,13 @@ class Environment:
                 content = []
                 if result.content:
                     for item in result.content:
-                        if hasattr(item, "text") and item.text:
-                            content.append({"type": "text", "text": item.text})
+                        if hasattr(item, "text"):
+                            content.append(
+                                {
+                                    "type": "text",
+                                    "text": item.text if item.text is not None else "",
+                                }
+                            )
                         elif hasattr(item, "type") and hasattr(item, "data"):
                             content.append({"type": item.type, "data": item.data})
                         else:
