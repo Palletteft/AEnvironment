@@ -10,7 +10,7 @@ Group=toc
 WorkingDirectory=/data/build-bot/repo/build-bot
 EnvironmentFile=/data/build-bot/config/build-bot.env
 ExecStartPre=/bin/bash -lc 'mkdir -p "${BUILD_BOT_WORK_DIR}" "${BUILD_BOT_STORE_DIR}" "${BUILD_BOT_LOG_DIR}"'
-ExecStart=/bin/bash -lc 'export PATH="${BUILD_BOT_AENV_VENV}/bin:/usr/local/bin:/usr/bin:/bin"; exec /data/build-bot/repo/build-bot/server --port "${BUILD_BOT_PORT}" --workers "${BUILD_BOT_WORKERS}" --work-dir "${BUILD_BOT_WORK_DIR}" --store-dir "${BUILD_BOT_STORE_DIR}" --envhub "${BUILD_BOT_ENVHUB}" --task-timeout "${BUILD_BOT_TASK_TIMEOUT}" --pipeline-api-key "${BUILD_BOT_PIPELINE_API_KEY}"'
+ExecStart=/bin/bash -lc 'export PATH="${BUILD_BOT_AENV_VENV}/bin:${BUILD_BOT_EXTRA_PATH}:/usr/local/bin:/usr/bin:/bin:${PATH}"; exec /data/build-bot/repo/build-bot/server --port "${BUILD_BOT_PORT}" --workers "${BUILD_BOT_WORKERS}" --work-dir "${BUILD_BOT_WORK_DIR}" --store-dir "${BUILD_BOT_STORE_DIR}" --envhub "${BUILD_BOT_ENVHUB}" --task-timeout "${BUILD_BOT_TASK_TIMEOUT}" --pipeline-api-key "${BUILD_BOT_PIPELINE_API_KEY}"'
 Restart=always
 RestartSec=5
 TimeoutStopSec=120

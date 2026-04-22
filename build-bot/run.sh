@@ -9,12 +9,15 @@ STORE_DIR="${BUILD_BOT_STORE_DIR:-${ROOT_DIR}/tasks}"
 ENVHUB_BASE="${BUILD_BOT_ENVHUB:-https://compass.llm.test.shopee.io/aenv-envhub}"
 TASK_TIMEOUT="${BUILD_BOT_TASK_TIMEOUT:-90m}"
 AENV_VENV="${BUILD_BOT_AENV_VENV:-${ROOT_DIR}/../.venv}"
+EXTRA_PATH="${BUILD_BOT_EXTRA_PATH:-${HOME}/go/bin:${HOME}/.local/bin:${HOME}/bin}"
 
 if [[ -f "${AENV_VENV}/bin/activate" ]]; then
   # Keep `aenv` in PATH for build execution inside the worker subprocesses.
   # shellcheck disable=SC1090
   source "${AENV_VENV}/bin/activate"
 fi
+
+export PATH="${AENV_VENV}/bin:${EXTRA_PATH}:/usr/local/bin:/usr/bin:/bin:${PATH}"
 
 if pids="$(lsof -t -iTCP:"${PORT}" -sTCP:LISTEN 2>/dev/null)"; then
   kill ${pids}

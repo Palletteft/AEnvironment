@@ -20,6 +20,7 @@ Useful environment variables:
 - `BUILD_BOT_ENVHUB`
 - `BUILD_BOT_TASK_TIMEOUT`
 - `BUILD_BOT_AENV_VENV`
+- `BUILD_BOT_EXTRA_PATH`
 - `BUILD_BOT_PIPELINE_API_KEY`
 
 ## Recommended remote layout
