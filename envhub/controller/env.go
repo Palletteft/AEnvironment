@@ -72,6 +72,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 	// Search environments - 前端：按 name、tag 搜索，游标分页
 	r.GET("/env/search", ctrl.SearchEnvs)
 
+	// Query-based env detail lookup for names that contain reserved URL path characters.
+	r.GET("/env-detail", ctrl.GetEnvDetailCompat)
+
 	// Get all distinct tags - 前端：标签筛选
 	r.GET("/env/tags", ctrl.ListEnvTags)
 
@@ -442,25 +445,12 @@ func (ctrl *EnvController) ReleaseEnv(c *gin.Context) {
 // GET /env/{name}
 func (ctrl *EnvController) GetEnvLatest(c *gin.Context) {
 	name := c.Param("name")
-
-	versions, err := ctrl.storage.ListVersionsByName(c.Request.Context(), name)
-	if err != nil || len(versions) == 0 {
-		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
-		return
-	}
-	sortVersions(versions)
-
-	key := fmt.Sprintf("%s-%s", name, versions[0])
-	env, _, err := ctrl.storage.Get(c.Request.Context(), key)
+	resp, err := ctrl.lookupEnvWithVersions(c.Request.Context(), name, "")
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
 		return
 	}
-
-	models.JSONSuccess(c, &EnvWithVersions{
-		Env:      env,
-		Versions: versions,
-	})
+	models.JSONSuccess(c, resp)
 }
 
 // GetEnvByVersion gets environment by version.
@@ -469,31 +459,70 @@ func (ctrl *EnvController) GetEnvLatest(c *gin.Context) {
 func (ctrl *EnvController) GetEnvByVersion(c *gin.Context) {
 	name := c.Param("name")
 	version := c.Param("version")
-
-	versions, err := ctrl.storage.ListVersionsByName(c.Request.Context(), name)
-	if err != nil || len(versions) == 0 {
+	resp, err := ctrl.lookupEnvWithVersions(c.Request.Context(), name, version)
+	if err == errEnvLookupNotFound {
 		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
 		return
 	}
-	sortVersions(versions)
-
-	key := fmt.Sprintf("%s-%s", name, version)
-	env, _, err := ctrl.storage.Get(c.Request.Context(), key)
 	if err != nil {
 		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment version not found")
 		return
 	}
+	models.JSONSuccess(c, resp)
+}
 
-	models.JSONSuccess(c, &EnvWithVersions{
-		Env:      env,
-		Versions: versions,
-	})
+// GetEnvDetailCompat gets environment details using query parameters instead of path parameters.
+// GET /env-detail?name=...&version=...
+func (ctrl *EnvController) GetEnvDetailCompat(c *gin.Context) {
+	name := strings.TrimSpace(c.Query("name"))
+	version := strings.TrimSpace(c.Query("version"))
+	if name == "" {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Missing required query parameter: name")
+		return
+	}
+
+	resp, err := ctrl.lookupEnvWithVersions(c.Request.Context(), name, version)
+	if err == errEnvLookupNotFound {
+		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment not found")
+		return
+	}
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusNotFound, "Environment version not found")
+		return
+	}
+	models.JSONSuccess(c, resp)
 }
 
 // EnvWithVersions 环境详情 + 该环境所有版本号列表
 type EnvWithVersions struct {
 	*models.Env
 	Versions []string `json:"versions"` // 该环境的所有版本号
+}
+
+var errEnvLookupNotFound = fmt.Errorf("environment not found")
+
+func (ctrl *EnvController) lookupEnvWithVersions(ctx context.Context, name, version string) (*EnvWithVersions, error) {
+	versions, err := ctrl.storage.ListVersionsByName(ctx, name)
+	if err != nil || len(versions) == 0 {
+		return nil, errEnvLookupNotFound
+	}
+	sortVersions(versions)
+
+	targetVersion := version
+	if targetVersion == "" {
+		targetVersion = versions[0]
+	}
+
+	key := fmt.Sprintf("%s-%s", name, targetVersion)
+	env, _, err := ctrl.storage.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+
+	return &EnvWithVersions{
+		Env:      env,
+		Versions: versions,
+	}, nil
 }
 
 func sortVersions(v []string) {

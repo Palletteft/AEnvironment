@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	log "api-service/logger"
@@ -127,47 +128,28 @@ func (c *BackendClient) startCleanup(interval time.Duration, ctx context.Context
 // GetEnvByVersion fetches environment
 // GET /env/{name}/{version}
 func (c *BackendClient) GetEnvByVersion(name, version string) (*backendmodel.Env, error) {
-	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
-
-	httpReq, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %v", err)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %v", err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Warnf("failed to close response body: %v", closeErr)
-		}
-	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, string(body))
-	}
-	var envResp models.ClientResponse[backendmodel.Env]
-	if err := json.Unmarshal(body, &envResp); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %v", err)
-	}
-	return &envResp.Data, nil
+	return c.getEnvDetail(name, version)
 }
 
 // GetEnvLatest fetches the latest version of an environment.
 // GET /env/{name}
 func (c *BackendClient) GetEnvLatest(name string) (*backendmodel.Env, error) {
-	url := fmt.Sprintf("%s/env/%s", c.baseURL, name)
+	return c.getEnvDetail(name, "")
+}
 
-	httpReq, err := http.NewRequest("GET", url, nil)
+func (c *BackendClient) getEnvDetail(name, version string) (*backendmodel.Env, error) {
+	endpoint := fmt.Sprintf("%s/env-detail", strings.TrimRight(c.baseURL, "/"))
+
+	httpReq, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %v", err)
 	}
+	query := httpReq.URL.Query()
+	query.Set("name", name)
+	if version != "" {
+		query.Set("version", version)
+	}
+	httpReq.URL.RawQuery = query.Encode()
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -192,7 +174,7 @@ func (c *BackendClient) GetEnvLatest(name string) (*backendmodel.Env, error) {
 		return nil, fmt.Errorf("failed to unmarshal response: %v", err)
 	}
 	if envResp.Data.Env == nil {
-		return nil, fmt.Errorf("latest environment payload is empty")
+		return nil, fmt.Errorf("environment payload is empty")
 	}
 	return envResp.Data.Env, nil
 }

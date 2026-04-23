@@ -255,7 +255,11 @@ class AEnvHubClient:
 
     def get_environment(self, name: str, version: str) -> Dict[str, Any]:
         """Get specified environment details"""
-        response = self._make_request("GET", f"/env/{name}/{version}")
+        response = self._make_request(
+            "GET",
+            "/env-detail",
+            params={"name": name, "version": version},
+        )
         return response
 
     def state_environment(self, name: str, version: str):
