@@ -172,12 +172,19 @@ func (ctrl *EnvController) CreateEnv(c *gin.Context) {
 		return
 	}
 
-	if strings.TrimSpace(req.Name) == "" {
+	req.Name = strings.TrimSpace(req.Name)
+	req.Version = strings.TrimSpace(req.Version)
+
+	if req.Name == "" {
 		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Missing required parameter: name")
 		return
 	}
-	if strings.TrimSpace(req.Version) == "" {
+	if req.Version == "" {
 		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Missing required parameter: version")
+		return
+	}
+	if err := service.ValidateEnvName(req.Name); err != nil {
+		models.JSONErrorWithMessage(c, http.StatusBadRequest, "Invalid environment name: "+err.Error())
 		return
 	}
 
@@ -639,6 +646,9 @@ func (ctrl *EnvController) SearchEnvs(c *gin.Context) {
 // buildEnvWithVersionsItem 从单个 name 的 env 列表构建 EnvWithVersions
 func (ctrl *EnvController) buildEnvWithVersionsItem(group []*models.Env) *EnvWithVersions {
 	if len(group) == 0 {
+		return nil
+	}
+	if !service.IsValidEnvName(group[0].Name) {
 		return nil
 	}
 	var latestEnv *models.Env

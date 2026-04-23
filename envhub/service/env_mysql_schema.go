@@ -108,6 +108,10 @@ func (s envTableSchema) applyNameVersionFilters(query *gorm.DB, labels map[strin
 	return query
 }
 
+func (s envTableSchema) applyValidEnvNameFilter(query *gorm.DB) *gorm.DB {
+	return query.Where(fmt.Sprintf("%s REGEXP ?", s.Name), envNamePattern)
+}
+
 func (s envTableSchema) nullableStringValue(value *string) interface{} {
 	if value == nil {
 		if s.nullableText {
