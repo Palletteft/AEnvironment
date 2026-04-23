@@ -274,7 +274,6 @@ func (s *MySQLEnvStorage) List(ctx context.Context, labels map[string]string) ([
 	query := database.Table("env_environment").
 		Select(fmt.Sprintf("%s AS name, %s AS version", schema.Name, schema.Version))
 	query = schema.applyNameVersionFilters(query, labels)
-	query = schema.applyValidEnvNameFilter(query)
 
 	if err := query.Find(&entities).Error; err != nil {
 		return nil, fmt.Errorf("failed to list envs: %w", err)
@@ -307,7 +306,6 @@ func (s *MySQLEnvStorage) ListAllChunked(ctx context.Context, labels map[string]
 	schema := currentEnvTableSchema()
 	query := schema.entityQuery(database)
 	query = schema.applyNameVersionFilters(query, labels)
-	query = schema.applyValidEnvNameFilter(query)
 
 	offset := 0
 	for {
@@ -346,7 +344,6 @@ func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[str
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment").Distinct()
 	query = schema.applyNameVersionFilters(query, labels)
-	query = schema.applyValidEnvNameFilter(query)
 	if cursor != "" {
 		query = query.Where(fmt.Sprintf("%s > ?", schema.Name), cursor)
 	}
@@ -355,7 +352,6 @@ func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[str
 	if err := query.Order(schema.Name).Limit(limit+1).Pluck(schema.Name, &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to list names: %w", err)
 	}
-	names = filterValidEnvNames(names)
 
 	hasMore := len(names) > limit
 	if hasMore {
@@ -366,7 +362,6 @@ func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[str
 
 // ListByNames 根据 name 列表获取完整 env 数据
 func (s *MySQLEnvStorage) ListByNames(ctx context.Context, names []string) ([]*models.Env, error) {
-	names = filterValidEnvNames(names)
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -394,7 +389,6 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 	database := db.Client.GetWriteDB(ctx)
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment").Distinct()
-	query = schema.applyValidEnvNameFilter(query)
 
 	if nameKeyword != "" {
 		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
@@ -411,7 +405,6 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 	if err := query.Order(schema.Name).Limit(limit+1).Pluck(schema.Name, &names).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to search env names: %w", err)
 	}
-	names = filterValidEnvNames(names)
 
 	hasMore := len(names) > limit
 	if hasMore {
@@ -426,7 +419,6 @@ func (s *MySQLEnvStorage) CountDistinctNames(ctx context.Context, labels map[str
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment")
 	query = schema.applyNameVersionFilters(query, labels)
-	query = schema.applyValidEnvNameFilter(query)
 	var count int64
 	if err := query.Distinct(schema.Name).Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("failed to count distinct names: %w", err)
@@ -439,7 +431,6 @@ func (s *MySQLEnvStorage) CountSearchNames(ctx context.Context, nameKeyword, tag
 	database := db.Client.GetReadDB(ctx)
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment")
-	query = schema.applyValidEnvNameFilter(query)
 	if nameKeyword != "" {
 		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
 	}

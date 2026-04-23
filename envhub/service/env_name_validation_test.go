@@ -39,21 +39,3 @@ func TestValidateEnvName(t *testing.T) {
 		})
 	}
 }
-
-func TestFilterValidEnvNames(t *testing.T) {
-	t.Parallel()
-
-	filtered := filterValidEnvNames([]string{
-		"good-env",
-		"坏环境",
-		"another-good-env",
-		"Bad-Env",
-	})
-
-	if len(filtered) != 2 {
-		t.Fatalf("expected 2 valid names, got %d: %v", len(filtered), filtered)
-	}
-	if filtered[0] != "good-env" || filtered[1] != "another-good-env" {
-		t.Fatalf("unexpected filtered names: %v", filtered)
-	}
-}

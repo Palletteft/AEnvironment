@@ -677,9 +677,6 @@ func (ctrl *EnvController) buildEnvWithVersionsItem(group []*models.Env) *EnvWit
 	if len(group) == 0 {
 		return nil
 	}
-	if !service.IsValidEnvName(group[0].Name) {
-		return nil
-	}
 	var latestEnv *models.Env
 	versionSet := make(map[string]struct{})
 	for _, env := range group {

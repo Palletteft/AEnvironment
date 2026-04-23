@@ -38,13 +38,16 @@ func TestCreateEnvRejectsInvalidName(t *testing.T) {
 	}
 }
 
-func TestBuildEnvWithVersionsItemSkipsInvalidEnvName(t *testing.T) {
+func TestBuildEnvWithVersionsItemKeepsInvalidEnvNameForReadCompatibility(t *testing.T) {
 	ctrl := NewEnvController(nil, nil, nil, nil)
 
 	item := ctrl.buildEnvWithVersionsItem([]*models.Env{
 		models.NewEnv("坏环境-1.0.0", "坏环境", "", "1.0.0", ""),
 	})
-	if item != nil {
-		t.Fatalf("expected invalid env name to be filtered out, got %+v", item)
+	if item == nil {
+		t.Fatal("expected invalid env name to remain visible in list responses")
+	}
+	if item.Name != "坏环境" {
+		t.Fatalf("unexpected env name: %q", item.Name)
 	}
 }

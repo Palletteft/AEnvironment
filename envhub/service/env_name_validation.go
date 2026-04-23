@@ -25,17 +25,3 @@ func ValidateEnvName(name string) error {
 	}
 	return nil
 }
-
-func IsValidEnvName(name string) bool {
-	return ValidateEnvName(name) == nil
-}
-
-func filterValidEnvNames(names []string) []string {
-	filtered := make([]string, 0, len(names))
-	for _, name := range names {
-		if IsValidEnvName(name) {
-			filtered = append(filtered, name)
-		}
-	}
-	return filtered
-}
