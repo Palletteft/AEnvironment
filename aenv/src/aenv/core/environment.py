@@ -47,6 +47,9 @@ from aenv.core.tool import Tool
 
 logger = getLogger("aenv.environment", "colored")
 
+_TOOL_CALL_TIMEOUT_META_KEY = "aenv_timeout_seconds"
+_TOOL_CALL_TIMEOUT_GRACE_SECONDS = 5.0
+
 
 def make_mcp_url(aenv_url: str, port: str, path: str = "") -> str:
     if "://" not in aenv_url:
@@ -726,9 +729,20 @@ class Environment:
 
         try:
             client = await self._get_mcp_client()
+            effective_timeout = timeout if timeout is not None else self.timeout
+            request_timeout = effective_timeout
+            meta = None
+            if effective_timeout is not None and effective_timeout > 0:
+                request_timeout = (
+                    effective_timeout + _TOOL_CALL_TIMEOUT_GRACE_SECONDS
+                )
+                meta = {_TOOL_CALL_TIMEOUT_META_KEY: effective_timeout}
             async with client:
                 result = await client.call_tool_mcp(
-                    name=actual_tool_name, arguments=arguments, timeout=timeout
+                    name=actual_tool_name,
+                    arguments=arguments,
+                    timeout=request_timeout,
+                    meta=meta,
                 )
 
                 # Convert FastMCP result to ToolResult

@@ -22,11 +22,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +52,11 @@ const (
 
 	MethodGET  = "GET"
 	MethodPOST = "POST"
+
+	toolCallTimeoutMetaKey           = "aenv_timeout_seconds"
+	maxToolCallTimeout               = 600 * time.Second
+	customToolCallDefaultHTTPTimeout = 60 * time.Second
+	toolCallTimeoutGrace             = 5 * time.Second
 )
 
 // MCPGateway MCP gateway struct
@@ -285,12 +294,117 @@ func (g *MCPGateway) proxyToolsList(c *gin.Context, proxyURL string, _ []byte, i
 	return tools
 }
 
+func parseToolCallTimeout(meta map[string]interface{}) (time.Duration, bool, error) {
+	if len(meta) == 0 {
+		return 0, false, nil
+	}
+
+	raw, ok := meta[toolCallTimeoutMetaKey]
+	if !ok {
+		return 0, false, nil
+	}
+
+	seconds, err := parsePositiveTimeoutSeconds(raw)
+	if err != nil {
+		return 0, false, err
+	}
+
+	timeout := time.Duration(seconds * float64(time.Second))
+	if timeout > maxToolCallTimeout {
+		timeout = maxToolCallTimeout
+	}
+	return timeout, true, nil
+}
+
+func parsePositiveTimeoutSeconds(raw interface{}) (float64, error) {
+	var seconds float64
+
+	switch v := raw.(type) {
+	case float64:
+		seconds = v
+	case float32:
+		seconds = float64(v)
+	case int:
+		seconds = float64(v)
+	case int32:
+		seconds = float64(v)
+	case int64:
+		seconds = float64(v)
+	case uint:
+		seconds = float64(v)
+	case uint32:
+		seconds = float64(v)
+	case uint64:
+		seconds = float64(v)
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, fmt.Errorf("must be a positive number of seconds")
+		}
+		seconds = parsed
+	default:
+		return 0, fmt.Errorf("must be a positive number of seconds")
+	}
+
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+		return 0, fmt.Errorf("must be a positive number of seconds")
+	}
+
+	return seconds, nil
+}
+
+func toolCallHTTPTimeout(toolTimeout *time.Duration) time.Duration {
+	if toolTimeout == nil {
+		return customToolCallDefaultHTTPTimeout
+	}
+	return *toolTimeout + toolCallTimeoutGrace
+}
+
+func toolCallTimeoutMessage(timeout time.Duration) string {
+	return fmt.Sprintf("tool call timed out after %.3gs", timeout.Seconds())
+}
+
+func isToolCallTimeoutError(err error, contextErr error) bool {
+	if errors.Is(contextErr, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+
+	msg := strings.ToLower(err.Error())
+	timeoutMarkers := []string{
+		"context deadline exceeded",
+		"client.timeout exceeded",
+		"timeout awaiting headers",
+		"gateway timeout",
+		"i/o timeout",
+		"timed out",
+	}
+	for _, marker := range timeoutMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *MCPGateway) respondToolTimeout(c *gin.Context, rpcID json.RawMessage, timeout time.Duration) {
+	g.respondJSONRPC(c, rpcID, map[string]interface{}{
+		"content": []map[string]interface{}{
+			{"type": "text", "text": toolCallTimeoutMessage(timeout)},
+		},
+		"isError": true,
+	})
+}
+
 // handleSandboxToolCall dispatches sandbox_ prefixed tools via the SDK.
 // Non-builtin tools are proxied to the sandbox's internal MCP gateway.
 func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, proxyURL string, rpcID json.RawMessage, reqBody []byte, params json.RawMessage) bool {
 	var callParams struct {
 		Name      string                 `json:"name"`
 		Arguments map[string]interface{} `json:"arguments"`
+		Meta      map[string]interface{} `json:"_meta"`
 	}
 	if json.Unmarshal(params, &callParams) != nil {
 		return false
@@ -307,18 +421,25 @@ func (g *MCPGateway) handleSandboxToolCall(c *gin.Context, proxyURL string, rpcI
 		return true
 	}
 
+	var toolTimeout *time.Duration
+	if parsedTimeout, ok, err := parseToolCallTimeout(callParams.Meta); err != nil {
+		log.Printf("[sandbox-proxy] tools/call: invalid _meta.%s for %s: %v", toolCallTimeoutMetaKey, instanceID, err)
+	} else if ok {
+		toolTimeout = &parsedTimeout
+	}
+
 	// Builtin sandbox_ tools: dispatch via SDK
 	if service.IsSandboxBuiltinTool(callParams.Name) {
-		return g.dispatchBuiltinToolCall(c, instanceID, callParams.Name, callParams.Arguments, rpcID)
+		return g.dispatchBuiltinToolCall(c, instanceID, callParams.Name, callParams.Arguments, rpcID, toolTimeout)
 	}
 
 	// Custom tools: proxy to the sandbox's internal MCP gateway
 	log.Printf("[sandbox-proxy] tools/call: proxying custom tool %q to %s (instance=%s)", callParams.Name, proxyURL, instanceID)
-	return g.proxyToolCall(c, proxyURL, reqBody, instanceID, rpcID)
+	return g.proxyToolCall(c, proxyURL, reqBody, instanceID, rpcID, toolTimeout)
 }
 
 // dispatchBuiltinToolCall handles sandbox_ prefixed tools via the SDK dispatcher.
-func (g *MCPGateway) dispatchBuiltinToolCall(c *gin.Context, instanceID, toolName string, args map[string]interface{}, rpcID json.RawMessage) bool {
+func (g *MCPGateway) dispatchBuiltinToolCall(c *gin.Context, instanceID, toolName string, args map[string]interface{}, rpcID json.RawMessage, toolTimeout *time.Duration) bool {
 	dispatcher := g.sandboxRegistry.Get(instanceID)
 	if dispatcher == nil {
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
@@ -330,8 +451,19 @@ func (g *MCPGateway) dispatchBuiltinToolCall(c *gin.Context, instanceID, toolNam
 		return true
 	}
 
-	result, err := dispatcher.CallTool(c.Request.Context(), toolName, args)
+	ctx := c.Request.Context()
+	cancel := func() {}
+	if toolTimeout != nil {
+		ctx, cancel = context.WithTimeout(ctx, *toolTimeout)
+	}
+	defer cancel()
+
+	result, err := dispatcher.CallTool(ctx, toolName, args)
 	if err != nil {
+		if toolTimeout != nil && isToolCallTimeoutError(err, ctx.Err()) {
+			g.respondToolTimeout(c, rpcID, *toolTimeout)
+			return true
+		}
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "sandbox tool error: " + err.Error()},
@@ -346,7 +478,7 @@ func (g *MCPGateway) dispatchBuiltinToolCall(c *gin.Context, instanceID, toolNam
 }
 
 // proxyToolCall establishes a full MCP session, then forwards tools/call to the sandbox gateway.
-func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []byte, instanceID string, rpcID json.RawMessage) bool {
+func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []byte, instanceID string, rpcID json.RawMessage, toolTimeout *time.Duration) bool {
 	routeContext := g.sandboxRegistry.GetRouteContext(instanceID)
 	if routeContext == nil {
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
@@ -372,13 +504,23 @@ func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []by
 		})
 		return true
 	}
-	session := service.NewSandboxMCPClient(route, &http.Client{Timeout: 60 * time.Second})
+	requestTimeout := toolCallHTTPTimeout(toolTimeout)
+	session := service.NewSandboxMCPClient(route, &http.Client{Timeout: requestTimeout})
 
 	ctx := c.Request.Context()
+	cancel := func() {}
+	if toolTimeout != nil {
+		ctx, cancel = context.WithTimeout(ctx, requestTimeout)
+	}
+	defer cancel()
 
 	// Initialize session
 	if err := session.Initialize(ctx, "aenv-gateway-proxy"); err != nil {
 		log.Printf("[sandbox-proxy] tools/call: initialize failed for %s: %v", instanceID, err)
+		if toolTimeout != nil && isToolCallTimeoutError(err, ctx.Err()) {
+			g.respondToolTimeout(c, rpcID, *toolTimeout)
+			return true
+		}
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "MCP session init failed: " + err.Error()},
@@ -393,6 +535,10 @@ func (g *MCPGateway) proxyToolCall(c *gin.Context, proxyURL string, reqBody []by
 	data, err := session.Send(ctx, string(reqBody))
 	if err != nil {
 		log.Printf("[sandbox-proxy] tools/call: request failed for %s: %v", instanceID, err)
+		if toolTimeout != nil && isToolCallTimeoutError(err, ctx.Err()) {
+			g.respondToolTimeout(c, rpcID, *toolTimeout)
+			return true
+		}
 		g.respondJSONRPC(c, rpcID, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{"type": "text", "text": "proxy request failed: " + err.Error()},

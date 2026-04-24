@@ -312,3 +312,159 @@ func TestSandboxHealthCheckReturnsUnhealthyWhenReadinessFails(t *testing.T) {
 		t.Fatalf("expected readiness error in response, got %q", got)
 	}
 }
+
+func TestParseToolCallTimeout(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		meta    map[string]interface{}
+		want    time.Duration
+		found   bool
+		wantErr bool
+	}{
+		{
+			name:  "missing meta",
+			meta:  nil,
+			found: false,
+		},
+		{
+			name:  "missing timeout field",
+			meta:  map[string]interface{}{"other": 1},
+			found: false,
+		},
+		{
+			name:  "valid timeout",
+			meta:  map[string]interface{}{toolCallTimeoutMetaKey: 12.5},
+			want:  12500 * time.Millisecond,
+			found: true,
+		},
+		{
+			name:    "invalid type",
+			meta:    map[string]interface{}{toolCallTimeoutMetaKey: "fast"},
+			wantErr: true,
+		},
+		{
+			name:    "non-positive timeout",
+			meta:    map[string]interface{}{toolCallTimeoutMetaKey: 0},
+			wantErr: true,
+		},
+		{
+			name:  "clamped timeout",
+			meta:  map[string]interface{}{toolCallTimeoutMetaKey: 9999},
+			want:  maxToolCallTimeout,
+			found: true,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, found, err := parseToolCallTimeout(tc.meta)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if found != tc.found {
+				t.Fatalf("expected found=%v, got %v", tc.found, found)
+			}
+			if got != tc.want {
+				t.Fatalf("expected timeout %s, got %s", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestToolCallHTTPTimeout(t *testing.T) {
+	t.Parallel()
+
+	if got := toolCallHTTPTimeout(nil); got != customToolCallDefaultHTTPTimeout {
+		t.Fatalf("expected default timeout %s, got %s", customToolCallDefaultHTTPTimeout, got)
+	}
+
+	timeout := 1500 * time.Millisecond
+	if got := toolCallHTTPTimeout(&timeout); got != timeout+toolCallTimeoutGrace {
+		t.Fatalf("expected hinted timeout %s, got %s", timeout+toolCallTimeoutGrace, got)
+	}
+}
+
+func TestSandboxProxyToolCallPreservesMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var forwardedCall map[string]interface{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		var req struct {
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		_ = json.Unmarshal(body, &req)
+
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"custom","version":"1.0.0"}}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			forwardedCall = req.Params
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		default:
+			t.Fatalf("unexpected method received by backend: %s", req.Method)
+		}
+	}))
+	defer backend.Close()
+
+	registry := service.NewSandboxRegistry(nil, sandbox.ConnectionConfig{})
+	registry.Register(
+		"sb-1",
+		nil,
+		[]string{service.CapabilityCommands, service.CapabilityFilesystem},
+		"base",
+		backend.URL,
+		8081,
+		map[string]string{
+			"X-Sandbox-ID":   "sandbox-1",
+			"X-Access-Token": "token-1",
+			"X-Sandbox-Port": "50005",
+		},
+		"mcp-token",
+	)
+
+	gateway := &MCPGateway{sandboxRegistry: registry}
+
+	body := []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"hello"},"_meta":{"aenv_timeout_seconds":12.5}}}`)
+	params := json.RawMessage(`{"name":"search","arguments":{"query":"hello"},"_meta":{"aenv_timeout_seconds":12.5}}`)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	req.Header.Set(constants.HeaderEnvInstanceID, "sb-1")
+	c.Request = req
+
+	if !gateway.handleSandboxToolCall(c, backend.URL, json.RawMessage("2"), body, params) {
+		t.Fatal("expected tools/call to be handled")
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", w.Code)
+	}
+	if forwardedCall == nil {
+		t.Fatal("expected backend to receive forwarded tools/call request")
+	}
+
+	meta, ok := forwardedCall["_meta"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected forwarded _meta, got %#v", forwardedCall["_meta"])
+	}
+	if meta[toolCallTimeoutMetaKey] != 12.5 {
+		t.Fatalf("expected forwarded timeout hint 12.5, got %#v", meta[toolCallTimeoutMetaKey])
+	}
+}

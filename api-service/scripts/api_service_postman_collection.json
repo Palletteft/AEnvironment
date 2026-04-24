@@ -338,14 +338,14 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"search\",\n    \"arguments\": {\n      \"url\": \"e2\"\n    }\n  }\n}"
+								"raw": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 2,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"search\",\n    \"arguments\": {\n      \"url\": \"e2\"\n    },\n    \"_meta\": {\n      \"aenv_timeout_seconds\": 120\n    }\n  }\n}"
 						},
 						"url": {
 							"raw": "{{mcpBaseUrl}}/mcp",
 							"host": ["{{mcpBaseUrl}}"],
 							"path": ["mcp"]
 						},
-						"description": "对应 Python 代码：\n```python\nresult = await env.call_tool(\"project@1.5.0/search\", {\"url\": \"e2\"})\nprint(\"Execution result:\\n\", result)\n```\n\nSDK 解析 tool_name 中的 env_name 前缀，实际发送的工具名为 \"search\"。\n通过 JSON-RPC 2.0 的 tools/call 方法调用远程工具。"
+							"description": "对应 Python 代码：\n```python\nresult = await env.call_tool(\"project@1.5.0/search\", {\"url\": \"e2\"}, timeout=120)\nprint(\"Execution result:\\n\", result)\n```\n\nSDK 解析 tool_name 中的 env_name 前缀，实际发送的工具名为 \"search\"。\n通过 JSON-RPC 2.0 的 tools/call 方法调用远程工具。\n如果需要让服务端按请求控制 tool call 超时，可通过 `params._meta.aenv_timeout_seconds` 传递秒数。"
 					}
 				},
 				{

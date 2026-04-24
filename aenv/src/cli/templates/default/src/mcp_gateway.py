@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional, List
 
 import httpx
 from aenv import register_tool
+from fastmcp.server.dependencies import get_context
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.sse import sse_client
@@ -48,6 +49,8 @@ logger.addHandler(console_handler)
 logger.info(f"MCP bridge logging initialized, log file: {log_file}")
 
 MCP_TOOL_TIMEOUT = 30.0
+MAX_REQUESTED_TOOL_TIMEOUT = 600.0
+TOOL_TIMEOUT_META_KEY = "aenv_timeout_seconds"
 
 _mcp_sessions: Dict[str, ClientSession] = {}
 _stdio_exit_stacks: Dict[str, Any] = {}
@@ -241,11 +244,67 @@ async def _discover_mcp_tools() -> List[Dict[str, Any]]:
     return all_tools
 
 
-async def _call_mcp_tool_in_dedicated_loop(tool_name: str, server_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_tool_timeout_seconds(raw_timeout: Any) -> Optional[float]:
+    if raw_timeout is None:
+        return None
+
+    try:
+        timeout_seconds = float(raw_timeout)
+    except (TypeError, ValueError):
+        return None
+
+    if timeout_seconds <= 0:
+        return None
+
+    return min(timeout_seconds, MAX_REQUESTED_TOOL_TIMEOUT)
+
+
+def _resolve_request_tool_timeout_seconds() -> float:
+    try:
+        ctx = get_context()
+    except Exception:
+        return MCP_TOOL_TIMEOUT
+
+    request_context = getattr(ctx, "request_context", None)
+    if request_context is None:
+        return MCP_TOOL_TIMEOUT
+
+    meta = getattr(request_context, "meta", None)
+    raw_timeout = getattr(meta, TOOL_TIMEOUT_META_KEY, None) if meta is not None else None
+    if raw_timeout is None:
+        model_extra = getattr(meta, "model_extra", None)
+        if isinstance(model_extra, dict):
+            raw_timeout = model_extra.get(TOOL_TIMEOUT_META_KEY)
+
+    parsed_timeout = _parse_tool_timeout_seconds(raw_timeout)
+    if parsed_timeout is not None:
+        return parsed_timeout
+
+    if raw_timeout is not None:
+        logger.warning(
+            "Invalid %s in request metadata: %r",
+            TOOL_TIMEOUT_META_KEY,
+            raw_timeout,
+        )
+    return MCP_TOOL_TIMEOUT
+
+
+async def _call_mcp_tool_in_dedicated_loop(
+    tool_name: str,
+    server_name: str,
+    arguments: Dict[str, Any],
+    timeout_seconds: float,
+) -> Dict[str, Any]:
     start_time = time.time()
 
     try:
-        logger.info(f"Calling tool {server_name}:{tool_name}, arguments: {json.dumps(arguments, ensure_ascii=False)}")
+        logger.info(
+            "Calling tool %s:%s with timeout %.2fs, arguments: %s",
+            server_name,
+            tool_name,
+            timeout_seconds,
+            json.dumps(arguments, ensure_ascii=False),
+        )
 
         session = await _init_mcp_client_in_dedicated_loop(server_name)
         if not session:
@@ -256,12 +315,22 @@ async def _call_mcp_tool_in_dedicated_loop(tool_name: str, server_name: str, arg
         try:
             result = await asyncio.wait_for(
                 session.call_tool(tool_name, arguments=arguments),
-                timeout=MCP_TOOL_TIMEOUT
+                timeout=timeout_seconds
             )
         except asyncio.TimeoutError:
             elapsed_time = time.time() - start_time
-            logger.error(f"Tool {server_name}:{tool_name} timed out after {elapsed_time:.2f}s")
-            return {"error": "Tool call timed out", "status": "failed", "tool": tool_name}
+            logger.error(
+                "Tool %s:%s timed out after %.2fs (budget %.2fs)",
+                server_name,
+                tool_name,
+                elapsed_time,
+                timeout_seconds,
+            )
+            return {
+                "error": f"Tool call timed out after {timeout_seconds:g}s",
+                "status": "failed",
+                "tool": tool_name,
+            }
 
         content_text = "".join(c.text for c in result.content if hasattr(c, 'text'))
         elapsed_time = time.time() - start_time
@@ -290,8 +359,14 @@ _JSON_TYPE_MAP = {
 def _create_tool_wrapper(tool_name: str, server_name: str, tool_description: str, input_schema: Dict[str, Any]):
     async def tool_wrapper(**kwargs) -> Dict[str, Any]:
         try:
+            timeout_seconds = _resolve_request_tool_timeout_seconds()
             return await _run_in_mcp_loop_async(
-                _call_mcp_tool_in_dedicated_loop(tool_name, server_name, kwargs)
+                _call_mcp_tool_in_dedicated_loop(
+                    tool_name,
+                    server_name,
+                    kwargs,
+                    timeout_seconds,
+                )
             )
         except Exception as e:
             logger.error(f"Wrapper error for {tool_name}: {e}")
