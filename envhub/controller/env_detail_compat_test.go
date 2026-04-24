@@ -175,6 +175,55 @@ func TestGetEnvDetailCompatUsesLatestVersionWhenVersionMissing(t *testing.T) {
 	}
 }
 
+func TestGetEnvDetailCompatUsesLatestVersionWhenVersionIsLiteralLatest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	name := "bn-fit-modify"
+	envV1 := models.NewEnv(name+"-1.0.0", name, "legacy", "1.0.0", "")
+	envV2 := models.NewEnv(name+"-2.0.0", name, "legacy", "2.0.0", "")
+	storage := &stubEnvStorage{
+		envsByKey: map[string]*models.Env{
+			name + "-1.0.0": envV1,
+			name + "-2.0.0": envV2,
+		},
+		versionsByName: map[string][]string{
+			name: {"1.0.0", "2.0.0"},
+		},
+	}
+	ctrl := NewEnvController(storage, nil, nil, nil)
+	router := gin.New()
+	ctrl.RegisterEnvRoutes(router)
+
+	req := httptest.NewRequest(http.MethodGet, "/env-detail?name="+url.QueryEscape(name)+"&version=latest", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d; body=%s", http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Name     string   `json:"name"`
+			Version  string   `json:"version"`
+			Versions []string `json:"versions"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !resp.Success {
+		t.Fatalf("expected success response: %s", rec.Body.String())
+	}
+	if resp.Data.Version != "2.0.0" {
+		t.Fatalf("unexpected latest version: %q", resp.Data.Version)
+	}
+	if len(resp.Data.Versions) != 2 || resp.Data.Versions[0] != "2.0.0" {
+		t.Fatalf("unexpected versions: %v", resp.Data.Versions)
+	}
+}
+
 func TestGetEnvDetailCompatRequiresName(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

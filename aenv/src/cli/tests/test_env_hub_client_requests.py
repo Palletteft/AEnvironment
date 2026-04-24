@@ -45,3 +45,27 @@ def test_get_environment_uses_query_endpoint_for_special_names(monkeypatch):
     assert captured["method"] == "GET"
     assert captured["url"] == "http://localhost:8080/env-detail"
     assert captured["params"] == {"name": "bad/name%?# env", "version": "1.0.0"}
+
+
+def test_get_environment_omits_latest_version_query(monkeypatch):
+    client = AEnvHubClient(
+        base_url="http://localhost:8080/",
+        api_key="no_need",
+    )
+    captured = {}
+
+    def fake_request(method, url, json=None, params=None, timeout=None, **kwargs):
+        captured["method"] = method
+        captured["url"] = url
+        captured["params"] = params
+        captured["timeout"] = timeout
+        return DummyResponse()
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    env = client.get_environment("bn-fit-modify", "latest")
+
+    assert env["name"] == "bad/name%?# env"
+    assert captured["method"] == "GET"
+    assert captured["url"] == "http://localhost:8080/env-detail"
+    assert captured["params"] == {"name": "bn-fit-modify"}

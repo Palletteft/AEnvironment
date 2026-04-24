@@ -141,7 +141,7 @@ def init(cfg: Config, name, version, template, work_dir, force, config_only):
         if exist:
             console.print(
                 Panel(
-                    f"❌ Environment name '{name}' already exists in registry",
+                    f"❌ Environment '{name}@{version}' already exists in registry",
                     title="Error",
                     style="bold red",
                     box=box.ROUNDED,

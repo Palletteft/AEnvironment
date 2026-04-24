@@ -508,7 +508,10 @@ func (ctrl *EnvController) lookupEnvWithVersions(ctx context.Context, name, vers
 	}
 	sortVersions(versions)
 
-	targetVersion := version
+	targetVersion := strings.TrimSpace(version)
+	if strings.EqualFold(targetVersion, "latest") {
+		targetVersion = ""
+	}
 	if targetVersion == "" {
 		targetVersion = versions[0]
 	}
