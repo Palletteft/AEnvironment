@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -69,7 +70,8 @@ func newTestEnvInstanceRouter(t *testing.T, env *backendmodel.Env, svc service.E
 	t.Helper()
 
 	backendServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/env/"+env.Name+"/"+env.Version {
+		if r.Method != http.MethodGet || r.URL.Path != "/env-detail" ||
+			r.URL.Query().Get("name") != env.Name || r.URL.Query().Get("version") != env.Version {
 			http.NotFound(w, r)
 			return
 		}
@@ -242,4 +244,92 @@ func TestCreateEnvInstance_RejectsInvalidCPUOverrideForNonSandbox(t *testing.T) 
 	if stub.createCalls != 0 {
 		t.Fatalf("expected service CreateEnvInstance not to be called, got %d", stub.createCalls)
 	}
+}
+
+func TestBuildBotEnvInstanceCreateMatchesOldRouteContractWithSeparateLocalScheduler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	env := &backendmodel.Env{
+		Name:         "demo",
+		Version:      "1.0.0",
+		Backend:      "local",
+		DeployConfig: map[string]interface{}{},
+	}
+	backendServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/env-detail" ||
+			r.URL.Query().Get("name") != env.Name || r.URL.Query().Get("version") != env.Version {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(apimodels.ClientResponse[backendmodel.Env]{
+			Success: true,
+			Code:    0,
+			Data:    *env,
+		})
+	}))
+	defer backendServer.Close()
+
+	backendClient, err := service.NewBackendClient(backendServer.URL, 16, time.Minute)
+	if err != nil {
+		t.Fatalf("NewBackendClient: %v", err)
+	}
+
+	oldLocal := &stubEnvInstanceService{}
+	oldRegistry := service.NewEnvInstanceServiceRegistry()
+	oldRegistry.Register("local", oldLocal)
+	oldCtrl := NewEnvInstanceController(oldRegistry, backendClient, nil, nil)
+
+	pooledLocal := &stubEnvInstanceService{}
+	pooledRegistry := service.NewEnvInstanceServiceRegistry()
+	pooledRegistry.Register("local", pooledLocal)
+	pooledCtrl := NewEnvInstanceController(pooledRegistry, backendClient, nil, nil)
+
+	router := gin.New()
+	router.POST("/env-instance", oldCtrl.CreateEnvInstance)
+	router.POST("/build-bot/env-instance", pooledCtrl.CreateEnvInstance)
+
+	requestBody := `{"envName":"demo@1.0.0","ttl":"30m","cpu":"2C","memory":"4Gi"}`
+	oldResp := performJSONRequest(router, http.MethodPost, "/env-instance", requestBody)
+	newResp := performJSONRequest(router, http.MethodPost, "/build-bot/env-instance", requestBody)
+
+	if oldResp.Code != http.StatusOK {
+		t.Fatalf("old route status=%d body=%s", oldResp.Code, oldResp.Body.String())
+	}
+	if newResp.Code != http.StatusOK {
+		t.Fatalf("new route status=%d body=%s", newResp.Code, newResp.Body.String())
+	}
+	if oldLocal.createCalls != 1 {
+		t.Fatalf("expected old local service to be called once, got %d", oldLocal.createCalls)
+	}
+	if pooledLocal.createCalls != 1 {
+		t.Fatalf("expected pooled local service to be called once, got %d", pooledLocal.createCalls)
+	}
+
+	var oldBody map[string]interface{}
+	var newBody map[string]interface{}
+	if err := json.Unmarshal(oldResp.Body.Bytes(), &oldBody); err != nil {
+		t.Fatalf("decode old route response: %v", err)
+	}
+	if err := json.Unmarshal(newResp.Body.Bytes(), &newBody); err != nil {
+		t.Fatalf("decode new route response: %v", err)
+	}
+	if !reflect.DeepEqual(oldBody, newBody) {
+		t.Fatalf("new route response contract changed:\nold=%#v\nnew=%#v", oldBody, newBody)
+	}
+
+	if !reflect.DeepEqual(oldLocal.lastReq.DeployConfig, pooledLocal.lastReq.DeployConfig) {
+		t.Fatalf("new route request handling changed:\nold=%#v\nnew=%#v", oldLocal.lastReq.DeployConfig, pooledLocal.lastReq.DeployConfig)
+	}
+	if oldLocal.lastReq == pooledLocal.lastReq {
+		t.Fatalf("expected the routes to dispatch through different local scheduler services")
+	}
+}
+
+func performJSONRequest(router *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
 }
