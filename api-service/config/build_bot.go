@@ -11,7 +11,6 @@ const (
 )
 
 var defaultBuildBotTargetIPs = []string{
-	"10.161.52.101",
 	"10.161.52.102",
 	"10.161.52.103",
 	"10.161.52.104",
