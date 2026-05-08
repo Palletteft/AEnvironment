@@ -5,6 +5,7 @@ from urllib.parse import urlparse, urlunparse
 
 _SUPPORTED_ENVIRONMENTS = ("live", "test")
 _KNOWN_SERVICE_SEGMENTS = {"aenv-api-service", "aenv-mcp-proxy"}
+_KNOWN_REMOTE_HOSTS = {"compass.llm.shopee.io", "compass.llm.test.shopee.io"}
 _KNOWN_DATA_PLANE_SUFFIXES = (
     "/functions/list",
     "/functions",
@@ -199,6 +200,8 @@ def _remote_service_root(aenv_url: str) -> Optional[tuple[str, str, str]]:
     path = parsed.path.rstrip("/")
     segments = [segment for segment in path.split("/") if segment]
     if not segments or segments[-1] not in _KNOWN_SERVICE_SEGMENTS:
+        if parsed.hostname in _KNOWN_REMOTE_HOSTS:
+            return parsed.scheme, parsed.netloc, path
         return None
 
     prefix_segments = segments[:-1]

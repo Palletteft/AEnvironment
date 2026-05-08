@@ -17,6 +17,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from aenv.core.endpoints import get_aenv_endpoints
+
+
+DEFAULT_HUB_BACKEND = f"{get_aenv_endpoints('live').envhub}/"
 
 @dataclass
 class CLIConfig:
@@ -76,14 +80,12 @@ class CLIConfig:
 
         if self.hub_config is None:
             self.hub_config = {
-                "hub_backend": "https://compass.llm.shopee.io/astrolabe/aenv-envhub/",
+                "hub_backend": DEFAULT_HUB_BACKEND,
                 "api_key": "",
                 "timeout": 30,
             }
         else:
-            self.hub_config.setdefault(
-                "hub_backend", "https://compass.llm.shopee.io/astrolabe/aenv-envhub/"
-            )
+            self.hub_config.setdefault("hub_backend", DEFAULT_HUB_BACKEND)
             self.hub_config.setdefault("api_key", "")
             self.hub_config.setdefault("timeout", 30)
 

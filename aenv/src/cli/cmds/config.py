@@ -54,6 +54,11 @@ def show(key, format):
             "build_config": manager.config.build_config,
             "storage_config": manager.config.storage_config,
             "hub_config": manager.config.hub_config,
+            "runtime_config": {
+                "system_url": manager.config.system_url,
+                "data_url": manager.config.data_url,
+                "owner": manager.config.owner,
+            },
         }
 
         if format == "json":

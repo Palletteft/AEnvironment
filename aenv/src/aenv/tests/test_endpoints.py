@@ -38,6 +38,20 @@ def test_build_runtime_urls_from_live_api_service_url():
     assert runtime_urls.health_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/health"
 
 
+def test_build_runtime_urls_from_compass_root_url():
+    runtime_urls = build_runtime_urls_from_base_url("https://compass.llm.shopee.io")
+
+    assert runtime_urls.control_url == "https://compass.llm.shopee.io/aenv-api-service"
+    assert runtime_urls.data_url == "https://compass.llm.shopee.io/aenv-mcp-proxy/mcp"
+
+
+def test_build_runtime_urls_from_compass_prefixed_root_url():
+    runtime_urls = build_runtime_urls_from_base_url("https://compass.llm.shopee.io/astrolabe")
+
+    assert runtime_urls.control_url == "https://compass.llm.shopee.io/astrolabe/aenv-api-service"
+    assert runtime_urls.data_url == "https://compass.llm.shopee.io/astrolabe/aenv-mcp-proxy/mcp"
+
+
 def test_build_runtime_urls_from_local_host():
     runtime_urls = build_runtime_urls_from_base_url("127.0.0.1")
 

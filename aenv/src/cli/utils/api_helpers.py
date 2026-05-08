@@ -34,6 +34,14 @@ from aenv.core.endpoints import (
 from cli.utils.cli_config import get_config_manager
 from cli.utils.runtime_env import get_runtime_env
 
+_LEGACY_DEFAULT_SYSTEM_URLS = {
+    "https://compass.llm.test.shopee.io",
+}
+_LEGACY_DEFAULT_HUB_BACKENDS = {
+    "https://compass.llm.shopee.io/astrolabe/aenv-envhub",
+}
+_REMOTE_CONTROL_HOSTS = {"compass.llm.shopee.io", "compass.llm.test.shopee.io"}
+
 
 def parse_env_vars(env_var_list: tuple) -> Dict[str, str]:
     """Parse environment variables from command line arguments.
@@ -78,6 +86,8 @@ def get_system_url_raw() -> Optional[str]:
     if not system_url:
         config_manager = get_config_manager()
         system_url = config_manager.get("system_url")
+        if _is_legacy_default_system_url(system_url):
+            system_url = None
 
     if system_url:
         return system_url.rstrip("/")
@@ -130,6 +140,8 @@ def get_hub_base_url() -> str:
         hub_backend = get_config_manager().get_hub_config().get("hub_backend")
 
     if hub_backend:
+        if _is_legacy_default_hub_backend(hub_backend):
+            return get_aenv_endpoints("live").envhub
         return hub_backend.rstrip("/")
 
     return get_aenv_endpoints("live").envhub
@@ -182,7 +194,34 @@ def get_system_url() -> str:
         System URL string
     """
     system_url = get_system_url_raw()
+    if _should_normalize_remote_control_url(system_url):
+        return make_api_url(system_url, port=8080)
     return system_url.rstrip("/")
+
+
+def _is_legacy_default_system_url(system_url: Optional[str]) -> bool:
+    return _normalized_url(system_url) in _LEGACY_DEFAULT_SYSTEM_URLS
+
+
+def _is_legacy_default_hub_backend(hub_backend: Optional[str]) -> bool:
+    return _normalized_url(hub_backend) in _LEGACY_DEFAULT_HUB_BACKENDS
+
+
+def _normalized_url(value: Optional[str]) -> str:
+    return (value or "").strip().rstrip("/")
+
+
+def _should_normalize_remote_control_url(system_url: Optional[str]) -> bool:
+    normalized = _normalized_url(system_url)
+    if not normalized:
+        return False
+    parsed = urlparse(normalized if "://" in normalized else f"https://{normalized}")
+    path = parsed.path.rstrip("/")
+    return (
+        parsed.hostname in _REMOTE_CONTROL_HOSTS
+        or path.endswith("/aenv-api-service")
+        or path.endswith("/aenv-mcp-proxy")
+    )
 
 
 def get_api_headers() -> Dict[str, str]:
