@@ -146,3 +146,23 @@ func TestPersistTaskDropsCompletedLogsAfterWrite(t *testing.T) {
 		t.Fatalf("persisted task should retain logs on disk, got %d", got)
 	}
 }
+
+func TestSubmitDefaultsSandboxTemplatePreparationOff(t *testing.T) {
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0)
+
+	task := pool.Submit("demo", "1.0.0", "uss://demo")
+
+	if task.Snapshot().PrepareSandboxTemplate {
+		t.Fatalf("direct build-bot trigger should not prepare sandbox template by default")
+	}
+}
+
+func TestSubmitCanEnableSandboxTemplatePreparation(t *testing.T) {
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0)
+
+	task := pool.Submit("demo", "1.0.0", "uss://demo", SubmitOptions{PrepareSandboxTemplate: true})
+
+	if !task.Snapshot().PrepareSandboxTemplate {
+		t.Fatalf("expected sandbox template preparation to be enabled")
+	}
+}

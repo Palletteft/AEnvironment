@@ -32,8 +32,11 @@ type TokenHandler interface {
 func AuthTokenMiddleware(tokenEnabled bool, tokenHandler TokenHandler) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !tokenEnabled {
-			defaultToken := backendmodels.GenerateToken("default", 0)
-			c.Set("token", defaultToken)
+			defaultIdentity := &backendmodels.Token{
+				User:             "default",
+				MaxInstanceCount: 0,
+			}
+			c.Set("token", defaultIdentity)
 			c.Next()
 			return
 		}

@@ -17,20 +17,12 @@ func TestBuildBotTargetsUseEmbeddedTenHostDefaults(t *testing.T) {
 		t.Fatalf("first http target=%q", got)
 	}
 
-	dockerHosts := BuildBotDockerHosts(0)
-	if len(dockerHosts) != 10 {
-		t.Fatalf("default docker host count=%d want 10", len(dockerHosts))
-	}
-	if got := dockerHosts[0]; got != "tcp://10.161.52.102:2375" {
-		t.Fatalf("first docker host=%q", got)
-	}
 }
 
 func TestBuildBotTargetsHonorConfigOverrides(t *testing.T) {
 	previous := AppCf.BuildBotConfig
 	AppCf.BuildBotConfig = &BuildBotConfig{
-		Port:       9000,
-		DockerPort: 1234,
+		Port: 9000,
 		Targets: []BuildBotTarget{
 			{IP: "10.0.0.1"},
 			{IP: "10.0.0.2"},
@@ -51,14 +43,4 @@ func TestBuildBotTargetsHonorConfigOverrides(t *testing.T) {
 		}
 	}
 
-	dockerHosts := BuildBotDockerHosts(0)
-	wantDocker := []string{"tcp://10.0.0.1:1234", "tcp://10.0.0.2:1234"}
-	if len(dockerHosts) != len(wantDocker) {
-		t.Fatalf("docker host count=%d want %d", len(dockerHosts), len(wantDocker))
-	}
-	for i := range wantDocker {
-		if dockerHosts[i] != wantDocker[i] {
-			t.Fatalf("dockerHosts[%d]=%q want %q", i, dockerHosts[i], wantDocker[i])
-		}
-	}
 }

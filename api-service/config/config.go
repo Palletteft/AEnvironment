@@ -28,9 +28,8 @@ type ScheduleConfig struct {
 }
 
 type BuildBotConfig struct {
-	Targets    []BuildBotTarget `json:"targets,omitempty"`
-	Port       int              `json:"port,omitempty"`
-	DockerPort int              `json:"docker_port,omitempty"`
+	Targets []BuildBotTarget `json:"targets,omitempty"`
+	Port    int              `json:"port,omitempty"`
 }
 
 type BuildBotTarget struct {

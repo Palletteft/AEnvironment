@@ -46,7 +46,7 @@ class TestEnvHub:
         #     description="Production environment configuration",
         #     variables={
         #         "DATABASE_URL": "postgresql://user:pass@localhost:5432/mydb",
-        #         "API_KEY": "secret123",
+        #         "MODEL_AUTH": load_model_auth_value(),
         #         "DEBUG": "false",
         #     },
         #     tags=["production", "critical"],

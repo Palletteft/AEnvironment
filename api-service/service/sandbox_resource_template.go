@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
@@ -12,11 +16,13 @@ import (
 const (
 	defaultSandboxTemplatePort          = uint32(49999)
 	defaultSandboxTemplateWarmUpReplica = int32(1)
+	defaultSandboxTemplateReadyPoll     = 2 * time.Second
 )
 
 type sandboxTemplateClient interface {
 	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
 	CreateTemplate(opts sandboxtemplate.CreateTemplateOpts) (*sandboxtemplate.TemplateInfo, error)
+	ChangeTemplateStatus(name string, status sandboxtemplate.TemplateStatus) error
 }
 
 type SandboxTemplateCreateSpec struct {
@@ -146,6 +152,85 @@ func SandboxTemplateReady(info *sandboxtemplate.TemplateInfo) bool {
 	return info.EcpStatus.Ready && info.EcpStatus.WarmSizeAvailable >= target
 }
 
+func SandboxTemplateStatus(info *sandboxtemplate.TemplateInfo) string {
+	if info == nil {
+		return ""
+	}
+	if status := sandboxTemplateStatusFromReflect(info); status != "" {
+		return status
+	}
+
+	data, err := json.Marshal(info)
+	if err != nil {
+		return ""
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return ""
+	}
+
+	for key, rawValue := range raw {
+		normalizedKey := normalizeSandboxTemplateStatus(key)
+		if normalizedKey == "status" || normalizedKey == "templatestatus" {
+			if value, ok := rawValue.(string); ok {
+				return value
+			}
+			if rawValue != nil {
+				return fmt.Sprintf("%v", rawValue)
+			}
+		}
+	}
+	return ""
+}
+
+func sandboxTemplateStatusFromReflect(info *sandboxtemplate.TemplateInfo) string {
+	value := reflect.ValueOf(info)
+	if value.Kind() == reflect.Ptr {
+		value = value.Elem()
+	}
+	if !value.IsValid() || value.Kind() != reflect.Struct {
+		return ""
+	}
+	for _, fieldName := range []string{"Status", "TemplateStatus"} {
+		field := value.FieldByName(fieldName)
+		if field.IsValid() && field.CanInterface() {
+			return strings.TrimSpace(fmt.Sprintf("%v", field.Interface()))
+		}
+	}
+	return ""
+}
+
+func sandboxTemplateShouldActivate(info *sandboxtemplate.TemplateInfo) bool {
+	if info == nil {
+		return false
+	}
+	if SandboxTemplateStatusIs(info, "deleted") || SandboxTemplateStatusIs(info, "active") {
+		return false
+	}
+	return SandboxTemplateStatusIs(info, "deactivated") || !SandboxTemplateReady(info)
+}
+
+func sandboxTemplateShouldDeactivate(info *sandboxtemplate.TemplateInfo) bool {
+	if info == nil || SandboxTemplateStatusIs(info, "deleted") || SandboxTemplateStatusIs(info, "deactivated") {
+		return false
+	}
+	if status := SandboxTemplateStatus(info); status != "" {
+		return SandboxTemplateStatusIs(info, "active")
+	}
+	return SandboxTemplateReady(info)
+}
+
+func normalizeSandboxTemplateStatus(status string) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	status = strings.ReplaceAll(status, "_", "")
+	status = strings.ReplaceAll(status, "-", "")
+	return status
+}
+
+func SandboxTemplateStatusIs(info *sandboxtemplate.TemplateInfo, expected string) bool {
+	return normalizeSandboxTemplateStatus(SandboxTemplateStatus(info)) == normalizeSandboxTemplateStatus(expected)
+}
+
 func (s *SandboxTemplateService) CreateTemplate(spec SandboxTemplateCreateSpec) (*sandboxtemplate.TemplateInfo, error) {
 	name := strings.TrimSpace(spec.Name)
 	if name == "" {
@@ -195,6 +280,103 @@ func (s *SandboxTemplateService) CreateTemplate(spec SandboxTemplateCreateSpec) 
 		return nil, fmt.Errorf("failed to create sandbox template %q: %w", name, err)
 	}
 	return info, nil
+}
+
+func (s *SandboxTemplateService) ChangeTemplateStatus(name string, status sandboxtemplate.TemplateStatus) error {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return &SandboxTemplateValidationError{Message: "name is required"}
+	}
+
+	client, err := s.clientFactory()
+	if err != nil {
+		return fmt.Errorf("failed to initialize sandbox template client: %w", err)
+	}
+	if err := client.ChangeTemplateStatus(templateName, status); err != nil {
+		return fmt.Errorf("failed to change sandbox template %q status: %w", templateName, err)
+	}
+	return nil
+}
+
+func (s *SandboxTemplateService) EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error) {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return nil, &SandboxTemplateValidationError{Message: "name is required"}
+	}
+
+	info, err := s.GetTemplate(templateName)
+	if err != nil {
+		return nil, err
+	}
+	if SandboxTemplateStatusIs(info, "deleted") {
+		return nil, fmt.Errorf("sandbox template %q is deleted", templateName)
+	}
+	if sandboxTemplateShouldActivate(info) {
+		if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusActive); err != nil {
+			return nil, err
+		}
+	}
+	return s.WaitTemplateReady(ctx, templateName, defaultSandboxTemplateReadyPoll)
+}
+
+func (s *SandboxTemplateService) EnsureTemplateInactive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error) {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return nil, &SandboxTemplateValidationError{Message: "name is required"}
+	}
+
+	info, err := s.GetTemplate(templateName)
+	if err != nil {
+		return nil, err
+	}
+	if SandboxTemplateStatusIs(info, "deleted") {
+		return nil, fmt.Errorf("sandbox template %q is deleted", templateName)
+	}
+	if !sandboxTemplateShouldDeactivate(info) {
+		return info, nil
+	}
+	if !SandboxTemplateReady(info) {
+		info, err = s.WaitTemplateReady(ctx, templateName, defaultSandboxTemplateReadyPoll)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusDeactivated); err != nil {
+		return nil, err
+	}
+	return s.GetTemplate(templateName)
+}
+
+func (s *SandboxTemplateService) WaitTemplateReady(ctx context.Context, name string, pollInterval time.Duration) (*sandboxtemplate.TemplateInfo, error) {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return nil, &SandboxTemplateValidationError{Message: "name is required"}
+	}
+	if pollInterval <= 0 {
+		pollInterval = defaultSandboxTemplateReadyPoll
+	}
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		info, err := s.GetTemplate(templateName)
+		if err != nil {
+			return nil, err
+		}
+		if SandboxTemplateStatusIs(info, "deleted") {
+			return nil, fmt.Errorf("sandbox template %q is deleted", templateName)
+		}
+		if SandboxTemplateReady(info) {
+			return info, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("sandbox template %q did not become ready: %w", templateName, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *SandboxTemplateService) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {

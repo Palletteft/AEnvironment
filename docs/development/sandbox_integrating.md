@@ -319,7 +319,7 @@ scheduleClient = service.NewScheduleClient(scheduleAddr)
 } else if scheduleType == "standard" {
 scheduleClient = service.NewEnvInstanceClient(scheduleAddr)
 } else if scheduleType == "custom" {
-scheduleClient = service.NewCustomSandboxClient(scheduleAddr, "your-api-key")
+scheduleClient = service.NewCustomSandboxClient(scheduleAddr, os.Getenv("SANDBOX_API_KEY"))
 } else {
 log.Fatalf("unsupported schedule type: %v", scheduleType)
 }

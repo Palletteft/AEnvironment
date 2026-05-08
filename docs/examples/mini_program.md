@@ -63,7 +63,8 @@ pip install -r environment/requirements.txt
 1. **Set environment variables**:
 
 ```bash
-export OPENAI_API_KEY='your-api-key-here'
+read -rsp "OPENAI_API_KEY: " OPENAI_API_KEY
+export OPENAI_API_KEY
 export OPENAI_MODEL='gpt-4'  # Optional, defaults to gpt-4
 export OPENAI_BASE_URL='https://api.openai.com/v1'  # Optional, for custom endpoints
 export AENV_ENV_NAME='mini-program@1.0.0'  # Optional, environment name

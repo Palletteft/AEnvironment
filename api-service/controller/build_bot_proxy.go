@@ -101,7 +101,38 @@ func (p *BuildBotProxy) Trigger(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 		return
 	}
+	if err := enableSandboxTemplatePreparation(c.Request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	p.forward(c, target, "/api/trigger")
+}
+
+func enableSandboxTemplatePreparation(r *http.Request) error {
+	body, hasBody, err := snapshotRequestBody(r)
+	if err != nil {
+		return fmt.Errorf("failed to read request body: %w", err)
+	}
+	if !hasBody || len(strings.TrimSpace(string(body))) == 0 {
+		return fmt.Errorf("request body is required")
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	if payload == nil {
+		payload = map[string]interface{}{}
+	}
+	payload["prepare_sandbox_template"] = true
+
+	rewritten, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("failed to rewrite trigger request: %w", err)
+	}
+	restoreRequestBody(r, rewritten, true)
+	r.Header.Set("Content-Type", "application/json")
+	return nil
 }
 
 func (p *BuildBotProxy) ListTasks(c *gin.Context) {

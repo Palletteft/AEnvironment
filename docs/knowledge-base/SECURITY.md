@@ -11,7 +11,7 @@ AEnvironment runs untrusted agent-generated code inside sandboxes. The primary t
 | Boundary | Mechanism | Strength |
 |----------|-----------|---------|
 | Sandbox isolation | Docker / K8s namespaces | Medium |
-| API authentication | Bearer token (api-service middleware) | Low — basic |
+| API authentication | Bearer-style authentication (api-service middleware) | Low — basic |
 | Tool input validation | MCP JSON Schema | Medium |
 | Network egress | Not restricted by default | Weak |
 

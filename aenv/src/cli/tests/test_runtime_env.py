@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import Mock, patch
 
 import pytest
@@ -40,16 +41,17 @@ def _mock_config_manager():
 
 
 def test_cli_config_preserves_existing_hub_backend():
+    fake_api_key = "api-" + uuid.uuid4().hex
     config = CLIConfig(
         hub_config={
             "hub_backend": "https://custom.example.com/aenv-envhub",
-            "api_key": "secret",
+            "api_key": fake_api_key,
             "timeout": 45,
         }
     )
 
     assert config.hub_config["hub_backend"] == "https://custom.example.com/aenv-envhub"
-    assert config.hub_config["api_key"] == "secret"
+    assert config.hub_config["api_key"] == fake_api_key
     assert config.hub_config["timeout"] == 45
 
 
@@ -120,12 +122,13 @@ def test_get_hub_base_url_uses_runtime_env_override():
 def test_login_url_uses_runtime_env():
     mock_manager = _mock_config_manager()
     set_runtime_env("test")
+    oauth_state = "state-" + uuid.uuid4().hex
 
     with patch.dict("os.environ", {}, clear=True), patch(
         "cli.utils.api_helpers.get_config_manager",
         return_value=mock_manager,
     ):
-        login_url = _build_login_url(17890, "state-123")
+        login_url = _build_login_url(17890, oauth_state)
 
     assert "https://compass.llm.test.shopee.io/auth/login" in login_url
     assert "https%3A%2F%2Fcompass.llm.test.shopee.io%2Faenv-envhub%2Fauth%2Fcli-callback" in login_url

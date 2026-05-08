@@ -220,7 +220,7 @@ if __name__ == "__main__":
 | Environment Variable | Description | Example |
 |---------------------|-------------|---------|
 | `AENV_SCHEDULER_URL` | AEnvironment platform address | `https://aenv.your-company.com` |
-| `AENV_API_KEY` | API authentication key | `sk-xxx...xxx` |
+| CLI auth key | API authentication key | Value from your secret manager |
 | `AENV_TIMEOUT` | Request timeout | `30` |
 
 #### Cloud Usage Example

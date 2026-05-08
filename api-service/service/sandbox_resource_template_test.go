@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -8,9 +9,10 @@ import (
 )
 
 type fakeSandboxTemplateClient struct {
-	templates   map[string]*sandboxtemplate.TemplateInfo
-	createCalls []sandboxtemplate.CreateTemplateOpts
-	createErr   error
+	templates         map[string]*sandboxtemplate.TemplateInfo
+	createCalls       []sandboxtemplate.CreateTemplateOpts
+	statusChangeCalls []sandboxtemplate.TemplateStatus
+	createErr         error
 }
 
 func newFakeSandboxTemplateClient() *fakeSandboxTemplateClient {
@@ -26,6 +28,11 @@ func (f *fakeSandboxTemplateClient) GetTemplate(name string) (*sandboxtemplate.T
 	}
 	cloned := *info
 	return &cloned, nil
+}
+
+func (f *fakeSandboxTemplateClient) ChangeTemplateStatus(_ string, status sandboxtemplate.TemplateStatus) error {
+	f.statusChangeCalls = append(f.statusChangeCalls, status)
+	return nil
 }
 
 func (f *fakeSandboxTemplateClient) CreateTemplate(opts sandboxtemplate.CreateTemplateOpts) (*sandboxtemplate.TemplateInfo, error) {
@@ -236,6 +243,37 @@ func TestSandboxTemplateServiceGetTemplate(t *testing.T) {
 	}
 	if info.TemplateName != "custom-template" {
 		t.Fatalf("expected template custom-template, got %q", info.TemplateName)
+	}
+}
+
+func TestSandboxTemplateServiceEnsureTemplateActiveWaitsUntilReady(t *testing.T) {
+	t.Parallel()
+
+	fakeClient := newFakeSandboxTemplateClient()
+	fakeClient.templates["auto-template"] = &sandboxtemplate.TemplateInfo{
+		TemplateName:  "auto-template",
+		RefImage:      "harbor.example.com/custom:1.0.0",
+		WarmUpReplica: 1,
+		EcpStatus: &sandboxtemplate.TemplateEcpStatus{
+			Ready:             true,
+			WarmSizeAvailable: 1,
+		},
+	}
+	svc := &SandboxTemplateService{
+		clientFactory: func() (sandboxTemplateClient, error) {
+			return fakeClient, nil
+		},
+	}
+
+	info, err := svc.EnsureTemplateActive(context.Background(), "auto-template")
+	if err != nil {
+		t.Fatalf("EnsureTemplateActive returned error: %v", err)
+	}
+	if info.TemplateName != "auto-template" {
+		t.Fatalf("expected auto-template, got %q", info.TemplateName)
+	}
+	if len(fakeClient.statusChangeCalls) != 0 {
+		t.Fatalf("expected no status changes for ready template, got %d", len(fakeClient.statusChangeCalls))
 	}
 }
 

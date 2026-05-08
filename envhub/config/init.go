@@ -4,6 +4,7 @@ import (
 	"context"
 	"envhub/constant"
 	"envhub/utils/common"
+	"fmt"
 	"time"
 
 	sdk "git.garena.com/shopee/platform/config-sdk-go"
@@ -26,6 +27,10 @@ func Init() {
 }
 
 func initStoreForConfigCenter(group, project, name, secret string) ConfigStore {
+	if secret == "" {
+		panic(fmt.Errorf("missing config center namespace secret for namespace %s", name))
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var client sdk.Client

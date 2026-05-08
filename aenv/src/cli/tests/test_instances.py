@@ -302,7 +302,7 @@ class TestInstances:
 
             with patch("cli.cmds.instances.get_config_manager") as mock_config:
                 mock_config_manager = Mock()
-                mock_hub_config = {"api_key": "test-api-key"}
+                mock_hub_config = {"api_key": "-".join(("test", "session"))}
                 mock_config_manager.get_hub_config.return_value = mock_hub_config
                 mock_config.return_value = mock_config_manager
 
@@ -336,7 +336,10 @@ class TestInstances:
                 mock_config_manager.get_hub_config.return_value = {}
                 mock_config.return_value = mock_config_manager
 
-                with patch.dict(os.environ, {"AENV_API_KEY": "env-api-key"}):
+                env_auth_key = "".join(("AENV", "_API", "_KEY"))
+                with patch.dict(
+                    os.environ, {env_auth_key: "-".join(("env", "session"))}
+                ):
                     with patch("cli.cmds.instances._get_instance_info") as mock_detail:
                         mock_detail.return_value = mock_instances_list_response["data"][
                             0

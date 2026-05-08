@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 	"time"
 
@@ -246,7 +245,7 @@ func TestCreateEnvInstance_RejectsInvalidCPUOverrideForNonSandbox(t *testing.T) 
 	}
 }
 
-func TestBuildBotEnvInstanceCreateMatchesOldRouteContractWithSeparateLocalScheduler(t *testing.T) {
+func TestEnvInstanceCreateKeepsLegacyRouteContract(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := &backendmodel.Env{
@@ -280,49 +279,25 @@ func TestBuildBotEnvInstanceCreateMatchesOldRouteContractWithSeparateLocalSchedu
 	oldRegistry.Register("local", oldLocal)
 	oldCtrl := NewEnvInstanceController(oldRegistry, backendClient, nil, nil)
 
-	pooledLocal := &stubEnvInstanceService{}
-	pooledRegistry := service.NewEnvInstanceServiceRegistry()
-	pooledRegistry.Register("local", pooledLocal)
-	pooledCtrl := NewEnvInstanceController(pooledRegistry, backendClient, nil, nil)
-
 	router := gin.New()
 	router.POST("/env-instance", oldCtrl.CreateEnvInstance)
-	router.POST("/build-bot/env-instance", pooledCtrl.CreateEnvInstance)
 
 	requestBody := `{"envName":"demo@1.0.0","ttl":"30m","cpu":"2C","memory":"4Gi"}`
 	oldResp := performJSONRequest(router, http.MethodPost, "/env-instance", requestBody)
-	newResp := performJSONRequest(router, http.MethodPost, "/build-bot/env-instance", requestBody)
 
 	if oldResp.Code != http.StatusOK {
 		t.Fatalf("old route status=%d body=%s", oldResp.Code, oldResp.Body.String())
 	}
-	if newResp.Code != http.StatusOK {
-		t.Fatalf("new route status=%d body=%s", newResp.Code, newResp.Body.String())
-	}
 	if oldLocal.createCalls != 1 {
 		t.Fatalf("expected old local service to be called once, got %d", oldLocal.createCalls)
 	}
-	if pooledLocal.createCalls != 1 {
-		t.Fatalf("expected pooled local service to be called once, got %d", pooledLocal.createCalls)
-	}
 
 	var oldBody map[string]interface{}
-	var newBody map[string]interface{}
 	if err := json.Unmarshal(oldResp.Body.Bytes(), &oldBody); err != nil {
 		t.Fatalf("decode old route response: %v", err)
 	}
-	if err := json.Unmarshal(newResp.Body.Bytes(), &newBody); err != nil {
-		t.Fatalf("decode new route response: %v", err)
-	}
-	if !reflect.DeepEqual(oldBody, newBody) {
-		t.Fatalf("new route response contract changed:\nold=%#v\nnew=%#v", oldBody, newBody)
-	}
-
-	if !reflect.DeepEqual(oldLocal.lastReq.DeployConfig, pooledLocal.lastReq.DeployConfig) {
-		t.Fatalf("new route request handling changed:\nold=%#v\nnew=%#v", oldLocal.lastReq.DeployConfig, pooledLocal.lastReq.DeployConfig)
-	}
-	if oldLocal.lastReq == pooledLocal.lastReq {
-		t.Fatalf("expected the routes to dispatch through different local scheduler services")
+	if oldLocal.lastReq.DeployConfig["cpu"] != "2C" || oldLocal.lastReq.DeployConfig["memory"] != "4Gi" {
+		t.Fatalf("expected legacy route to preserve non-sandbox resource overrides, got %#v", oldLocal.lastReq.DeployConfig)
 	}
 }
 
