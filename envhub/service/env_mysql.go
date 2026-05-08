@@ -256,12 +256,19 @@ func (s *MySQLEnvStorage) Delete(ctx context.Context, key string) error {
 
 	database := db.Client.GetWriteDB(ctx)
 	schema := currentEnvTableSchema()
-	result := database.Table("env_environment").
-		Where(fmt.Sprintf("%s = ? AND %s = ?", schema.Name, schema.Version), name, version).
-		Updates(map[string]interface{}{
-			schema.Status:          models.EnvStatusNameByStatus(models.EnvStatusDeleted),
-			schema.ResourceVersion: gorm.Expr(fmt.Sprintf("%s + 1", schema.ResourceVersion)),
-		})
+	result := database.Exec(
+		fmt.Sprintf(
+			"UPDATE env_environment SET %s = ?, %s = %s + 1 WHERE %s = ? AND %s = ?",
+			schema.Status,
+			schema.ResourceVersion,
+			schema.ResourceVersion,
+			schema.Name,
+			schema.Version,
+		),
+		models.EnvStatusNameByStatus(models.EnvStatusDeleted),
+		name,
+		version,
+	)
 	if result.Error != nil {
 		return fmt.Errorf("failed to delete env %s: %w", key, result.Error)
 	}
@@ -540,16 +547,29 @@ func (s *MySQLEnvStorage) MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun
 		return result, nil
 	}
 
-	updateResult := database.Table("env_environment").
-		Where("id IN ?", ids).
-		Updates(map[string]interface{}{
-			schema.Status:          deletedStatus,
-			schema.ResourceVersion: gorm.Expr(fmt.Sprintf("%s + 1", schema.ResourceVersion)),
-		})
+	updateResult := database.Exec(
+		fmt.Sprintf(
+			"UPDATE env_environment SET %s = ?, %s = %s + 1 WHERE id IN ?",
+			schema.Status,
+			schema.ResourceVersion,
+			schema.ResourceVersion,
+		),
+		deletedStatus,
+		ids,
+	)
 	if updateResult.Error != nil {
 		return nil, fmt.Errorf("failed to mark invalid env rows as deleted: %w", updateResult.Error)
 	}
 	result.UpdatedRows = updateResult.RowsAffected
+	verifyArgs := append([]interface{}{ids}, args...)
+	if err := database.Table("env_environment").
+		Where(fmt.Sprintf("id IN ? AND %s", condition), verifyArgs...).
+		Count(&result.RemainingRows).Error; err != nil {
+		return nil, fmt.Errorf("failed to verify invalid env rows deletion: %w", err)
+	}
+	if result.RemainingRows > 0 {
+		return nil, fmt.Errorf("failed to mark %d invalid env rows as deleted", result.RemainingRows)
+	}
 	return result, nil
 }
 

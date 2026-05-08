@@ -47,12 +47,13 @@ type InvalidEnvNameRecord struct {
 }
 
 type MarkInvalidEnvNamesDeletedResult struct {
-	DryRun       bool                   `json:"dryRun"`
-	MatchedNames int64                  `json:"matchedNames"`
-	MatchedRows  int64                  `json:"matchedRows"`
-	UpdatedRows  int64                  `json:"updatedRows"`
-	StatusCounts []EnvStatusCount       `json:"statusCounts"`
-	Samples      []InvalidEnvNameRecord `json:"samples"`
+	DryRun        bool                   `json:"dryRun"`
+	MatchedNames  int64                  `json:"matchedNames"`
+	MatchedRows   int64                  `json:"matchedRows"`
+	UpdatedRows   int64                  `json:"updatedRows"`
+	RemainingRows int64                  `json:"remainingRows"`
+	StatusCounts  []EnvStatusCount       `json:"statusCounts"`
+	Samples       []InvalidEnvNameRecord `json:"samples"`
 }
 
 // EnvStorage defines storage interface for Env objects
