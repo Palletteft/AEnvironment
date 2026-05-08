@@ -28,9 +28,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from aenv.core.ca_bundle import ensure_default_ca_bundle
 from cli.utils.api_helpers import get_hub_base_url
 from cli.utils.cli_config import get_config_manager
 from cli.utils.credentials import load_cli_token, load_cookie
+
+ensure_default_ca_bundle()
 
 
 class EnvStatus(Enum):

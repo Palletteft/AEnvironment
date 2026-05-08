@@ -19,6 +19,10 @@ This package provides a complete SDK for managing AI agent tools in a
 containerized environment with MCP protocol support.
 """
 
+from aenv.core.ca_bundle import ensure_default_ca_bundle as _ensure_default_ca_bundle
+
+_ensure_default_ca_bundle()
+
 from aenv.core.environment import Environment
 from aenv.core.exceptions import AEnvError, EnvironmentError, ShellSessionError, ToolError
 from aenv.core.function_registry import (
