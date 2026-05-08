@@ -16,7 +16,7 @@
 		},
 		{
 			"key": "authToken",
-			"value": "your-token-here"
+			"value": ""
 		},
 		{
 			"key": "envName",

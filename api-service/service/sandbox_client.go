@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,10 +16,21 @@ import (
 
 	log "api-service/logger"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
 	"github.com/google/uuid"
 )
 
 const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
+
+type sandboxTemplateLifecycleManager interface {
+	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
+	EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error)
+}
+
+type resolvedSandboxTemplate struct {
+	Name     string
+	UsesAuto bool
+}
 
 // SandboxEnvInstanceService implements EnvInstanceService using the sandbox SDK.
 type SandboxEnvInstanceService struct {
@@ -25,6 +38,7 @@ type SandboxEnvInstanceService struct {
 	Registry         *SandboxRegistry
 	Store            SandboxStore
 	getSandboxInfo   func(string, sandbox.ConnectionConfig) (*sandbox.SandboxInfo, error)
+	templateManager  sandboxTemplateLifecycleManager
 
 	// Local hot cache for live SDK objects (not serializable).
 	mu        sync.RWMutex
@@ -38,6 +52,7 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *Sa
 		connectionConfig: config,
 		Store:            store,
 		getSandboxInfo:   sandbox.GetSandboxInfo,
+		templateManager:  NewSandboxTemplateService(apiKey, apiURL),
 		sandboxes:        make(map[string]sandbox.Sandbox),
 	}
 	svc.Registry = NewSandboxRegistry(store, config)
@@ -49,6 +64,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	defer cancel()
 
 	template := s.resolveTemplate(req)
+	usesAutoTemplate := false
 	timeout := s.resolveTimeout(req)
 	requestedTTL := s.resolveTTLString(req)
 	envVars := s.resolveEnvVars(req)
@@ -80,8 +96,15 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		sandboxID = connectedSb.GetSandboxID()
 		tunnelHeaders = connectedSb.GetSandboxHeaders()
 	} else {
+		resolvedTemplate, err := s.resolveTemplateForCreate(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		template = resolvedTemplate.Name
+		usesAutoTemplate = resolvedTemplate.UsesAuto
+
 		meta := map[string]string{}
-		if image := req.GetImage(); image != "" {
+		if image := req.GetImage(); image != "" && !usesAutoTemplate {
 			meta[sandboxMetaKeyImage] = image
 		}
 		if owner != "" {
@@ -317,12 +340,93 @@ func (s *SandboxEnvInstanceService) initMcpGatewayToken(ctx context.Context, sb 
 }
 
 func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
+	if env == nil {
+		return "base"
+	}
 	if dc := env.DeployConfig; dc != nil {
 		if t, ok := dc["sandbox_template"].(string); ok && t != "" {
 			return t
 		}
 	}
 	return "base"
+}
+
+func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context, env *backend.Env) (resolvedSandboxTemplate, error) {
+	template := s.resolveTemplate(env)
+	resolved := resolvedSandboxTemplate{Name: template}
+	if template != "base" || env == nil || env.GetImage() == "" || s.templateManager == nil {
+		return resolved, nil
+	}
+
+	autoTemplate := autoSandboxTemplateName(env.Name, env.Version)
+	info, err := s.templateManager.GetTemplate(autoTemplate)
+	if err != nil {
+		if IsSandboxTemplateNotFoundError(err) {
+			return resolved, nil
+		}
+		return resolvedSandboxTemplate{}, fmt.Errorf("failed to inspect auto sandbox template %q: %w", autoTemplate, err)
+	}
+	if info == nil {
+		return resolved, nil
+	}
+	if info.RefImage != "" && info.RefImage != env.GetImage() {
+		log.Warnf("auto sandbox template %s image mismatch: template=%s env=%s; falling back to base template image metadata",
+			autoTemplate, info.RefImage, env.GetImage())
+		return resolved, nil
+	}
+
+	if _, err := s.templateManager.EnsureTemplateActive(ctx, autoTemplate); err != nil {
+		return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate auto sandbox template %q: %w", autoTemplate, err)
+	}
+	return resolvedSandboxTemplate{Name: autoTemplate, UsesAuto: true}, nil
+}
+
+func autoSandboxTemplateName(envName, version string) string {
+	const (
+		prefix = "aenv"
+		maxLen = 63
+	)
+	base := prefix + "-" + sanitizeSandboxTemplateNamePart(envName)
+	if v := sanitizeSandboxTemplateNamePart(version); v != "" {
+		base += "-" + v
+	}
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = prefix + "-env"
+	}
+	if len(base) <= maxLen {
+		return base
+	}
+
+	sum := sha1.Sum([]byte(envName + ":" + version))
+	suffix := hex.EncodeToString(sum[:])[:10]
+	keep := maxLen - len(suffix) - 1
+	if keep < len(prefix) {
+		keep = len(prefix)
+	}
+	base = strings.Trim(base[:keep], "-")
+	if base == "" {
+		base = prefix
+	}
+	return base + "-" + suffix
+}
+
+func sanitizeSandboxTemplateNamePart(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	previousDash := false
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			previousDash = false
+			continue
+		}
+		if !previousDash && b.Len() > 0 {
+			b.WriteByte('-')
+			previousDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 func (s *SandboxEnvInstanceService) resolveTimeout(env *backend.Env) int {

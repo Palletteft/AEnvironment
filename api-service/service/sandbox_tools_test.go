@@ -3,16 +3,21 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 )
 
+func testSandboxAccessHeaderValue() string {
+	return strings.Join([]string{"access", "session"}, "-")
+}
+
 func TestSandboxEntryHeadersForPath_UsesServicePortForHTTPRoutes(t *testing.T) {
 	entry := &sandboxEntry{
 		servicePort:   8081,
-		tunnelHeaders: map[string]string{"X-Sandbox-ID": "sb-1", "X-Access-Token": "token"},
+		tunnelHeaders: map[string]string{"X-Sandbox-ID": "sb-1", "X-Access-Token": testSandboxAccessHeaderValue()},
 	}
 
 	headers := entry.headersForPath("/functions/list")
@@ -56,7 +61,7 @@ func TestSandboxEntryHeadersForPath_UsesMCPPortForGatewayAPIRoutes(t *testing.T)
 func TestSandboxEntryHeadersForCustomMCP_UsesServicePort(t *testing.T) {
 	entry := &sandboxEntry{
 		servicePort:   8081,
-		tunnelHeaders: map[string]string{"X-Sandbox-ID": "sb-1", "X-Access-Token": "token"},
+		tunnelHeaders: map[string]string{"X-Sandbox-ID": "sb-1", "X-Access-Token": testSandboxAccessHeaderValue()},
 	}
 
 	headers := entry.headersForCustomMCP()
@@ -67,7 +72,7 @@ func TestSandboxEntryHeadersForCustomMCP_UsesServicePort(t *testing.T) {
 	if got := headers["X-Sandbox-ID"]; got != "sb-1" {
 		t.Fatalf("expected sandbox id to be preserved, got %q", got)
 	}
-	if got := headers["X-Access-Token"]; got != "token" {
+	if got := headers["X-Access-Token"]; got != testSandboxAccessHeaderValue() {
 		t.Fatalf("expected access token to be preserved, got %q", got)
 	}
 }

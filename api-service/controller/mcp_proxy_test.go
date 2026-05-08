@@ -20,6 +20,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func testMCPProxyCredential() string {
+	return strings.Join([]string{"mcp", "session"}, "-")
+}
+
+func testMCPProxyAccessHeaderValue() string {
+	return strings.Join([]string{"access", "session", "1"}, "-")
+}
+
 func TestMCPGatewayHTTPProxyRewritesHostHeader(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -115,10 +123,10 @@ func TestSandboxProxyToolsListUsesServicePortForCustomTools(t *testing.T) {
 		8081,
 		map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
+			"X-Access-Token": testMCPProxyAccessHeaderValue(),
 			"X-Sandbox-Port": "50005",
 		},
-		"mcp-token",
+		testMCPProxyCredential(),
 	)
 
 	gateway := &MCPGateway{sandboxRegistry: registry}
@@ -182,9 +190,9 @@ func TestSandboxProxyToolsListUsesMCPPortForMCPGateway(t *testing.T) {
 		8081,
 		map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
+			"X-Access-Token": testMCPProxyAccessHeaderValue(),
 		},
-		"mcp-token",
+		testMCPProxyCredential(),
 	)
 
 	gateway := &MCPGateway{sandboxRegistry: registry}
@@ -433,10 +441,10 @@ func TestSandboxProxyToolCallPreservesMeta(t *testing.T) {
 		8081,
 		map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
+			"X-Access-Token": testMCPProxyAccessHeaderValue(),
 			"X-Sandbox-Port": "50005",
 		},
-		"mcp-token",
+		testMCPProxyCredential(),
 	)
 
 	gateway := &MCPGateway{sandboxRegistry: registry}

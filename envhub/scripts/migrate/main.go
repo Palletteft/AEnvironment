@@ -7,6 +7,7 @@ import (
 	"io/ioutil"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	sdk "git.garena.com/shopee/platform/config-sdk-go"
@@ -15,10 +16,14 @@ import (
 )
 
 const (
-	configGroup     = "compass_llm"
-	configProject   = "llmadminplt"
-	configNamespace = "compass_llm_test_default"
-	configSecret    = "a020a1f66c69110d1a62a6a5c4d7cf6a736c909e172c23d0ed6e324f17963c7a"
+	configGroup            = "compass_llm"
+	configProject          = "llmadminplt"
+	configNamespaceTest    = "compass_llm_test_default"
+	configNamespaceLive    = "compass_llm_live_default"
+	configNamespaceLiveish = "compass_llm_liveish_default"
+	configSecretEnvTest    = "ENVHUB_CONFIG_SECRET_TEST"
+	configSecretEnvLive    = "ENVHUB_CONFIG_SECRET_LIVE"
+	configSecretEnvLiveish = "ENVHUB_CONFIG_SECRET_LIVEISH"
 )
 
 type DatabaseConfig struct {
@@ -59,19 +64,23 @@ func main() {
 		env = os.Args[1]
 	}
 
-	ns, secret := configNamespace, configSecret
+	ns, secretEnv := configNamespaceTest, configSecretEnvTest
 	switch env {
 	case "test":
-		ns = "compass_llm_test_default"
-		secret = "a020a1f66c69110d1a62a6a5c4d7cf6a736c909e172c23d0ed6e324f17963c7a"
+		ns = configNamespaceTest
+		secretEnv = configSecretEnvTest
 	case "live":
-		ns = "compass_llm_live_default"
-		secret = "3752652bb4688b688c27f261c4b9526fb1f74233d4e71d42c0a71a5ac867dffb"
+		ns = configNamespaceLive
+		secretEnv = configSecretEnvLive
 	case "liveish":
-		ns = "compass_llm_liveish_default"
-		secret = "3752652bb4688b688c27f261c4b9526fb1f74233d4e71d42c0a71a5ac867dffb"
+		ns = configNamespaceLiveish
+		secretEnv = configSecretEnvLiveish
 	default:
 		log.Fatalf("unknown env: %s (supported: test, live, liveish)", env)
+	}
+	secret := strings.TrimSpace(os.Getenv(secretEnv))
+	if secret == "" {
+		log.Fatalf("missing config center secret: set %s", secretEnv)
 	}
 
 	log.Printf("=== AEnv Database Migration ===")

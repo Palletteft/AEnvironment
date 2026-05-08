@@ -6,8 +6,7 @@ import (
 )
 
 const (
-	DefaultBuildBotPort       = 8089
-	DefaultBuildBotDockerPort = 2375
+	DefaultBuildBotPort = 8089
 )
 
 var defaultBuildBotTargetIPs = []string{
@@ -33,22 +32,8 @@ func BuildBotPort(override int) int {
 	return DefaultBuildBotPort
 }
 
-func BuildBotDockerPort(override int) int {
-	if override > 0 {
-		return override
-	}
-	if AppCf.BuildBotConfig != nil && AppCf.BuildBotConfig.DockerPort > 0 {
-		return AppCf.BuildBotConfig.DockerPort
-	}
-	return DefaultBuildBotDockerPort
-}
-
 func BuildBotHTTPTargets(portOverride int) []string {
 	return buildBotTargets("http", BuildBotPort(portOverride))
-}
-
-func BuildBotDockerHosts(portOverride int) []string {
-	return buildBotTargets("tcp", BuildBotDockerPort(portOverride))
 }
 
 func buildBotTargets(scheme string, port int) []string {

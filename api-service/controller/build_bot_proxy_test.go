@@ -69,9 +69,9 @@ func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 
 	proxy := NewBuildBotProxy([]string{backendOne.URL, backendTwo.URL})
 	router := gin.New()
-	proxy.RegisterRoutes(router.Group("/build-bot"))
+	proxy.RegisterRoutes(router.Group("/api/build-bot"))
 
-	triggerReq := httptest.NewRequest(http.MethodPost, "/build-bot/trigger", strings.NewReader(`{"env_name":"env","version":"v1","uss_url":"uss://"}`))
+	triggerReq := httptest.NewRequest(http.MethodPost, "/api/build-bot/trigger", strings.NewReader(`{"env_name":"env","version":"v1","uss_url":"uss://"}`))
 	triggerReq.Header.Set("Content-Type", "application/json")
 	triggerResp := httptest.NewRecorder()
 	router.ServeHTTP(triggerResp, triggerReq)
@@ -105,11 +105,27 @@ func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 	if _, ok := triggerBody["build_bot_target"]; ok {
 		t.Fatalf("trigger response should match build-bot contract without build_bot_target: %#v", triggerBody)
 	}
-	if selectedState.triggerBody != `{"env_name":"env","version":"v1","uss_url":"uss://"}` {
-		t.Fatalf("trigger request body=%s", selectedState.triggerBody)
+
+	var forwardedTrigger map[string]interface{}
+	if err := json.Unmarshal([]byte(selectedState.triggerBody), &forwardedTrigger); err != nil {
+		t.Fatalf("decode forwarded trigger body: %v", err)
+	}
+	expectedForwarded := map[string]interface{}{
+		"env_name":                 "env",
+		"version":                  "v1",
+		"uss_url":                  "uss://",
+		"prepare_sandbox_template": true,
+	}
+	if len(forwardedTrigger) != len(expectedForwarded) {
+		t.Fatalf("forwarded trigger body=%#v want %#v", forwardedTrigger, expectedForwarded)
+	}
+	for key, want := range expectedForwarded {
+		if got := forwardedTrigger[key]; got != want {
+			t.Fatalf("forwarded trigger body %s=%#v want %#v", key, got, want)
+		}
 	}
 
-	streamReq := httptest.NewRequest(http.MethodGet, "/build-bot/tasks/"+selectedState.taskID+"/stream", nil)
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/"+selectedState.taskID+"/stream", nil)
 	streamResp := httptest.NewRecorder()
 	router.ServeHTTP(streamResp, streamReq)
 	if streamResp.Code != http.StatusOK {
@@ -142,9 +158,9 @@ func TestBuildBotProxyRetriesUnavailableTargetWithRandomFallback(t *testing.T) {
 
 	proxy := NewBuildBotProxy([]string{unavailableURL, healthy.URL})
 	router := gin.New()
-	proxy.RegisterRoutes(router.Group("/build-bot"))
+	proxy.RegisterRoutes(router.Group("/api/build-bot"))
 
-	streamReq := httptest.NewRequest(http.MethodGet, "/build-bot/tasks/task-retry/stream", nil)
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/task-retry/stream", nil)
 	streamReq.Header.Set(headerBuildBotTarget, unavailableURL)
 	streamResp := httptest.NewRecorder()
 	router.ServeHTTP(streamResp, streamReq)
@@ -182,12 +198,12 @@ func TestBuildBotProxyRetriesTriggerWithOriginalRequestBody(t *testing.T) {
 
 	proxy := NewBuildBotProxy([]string{unavailableURL, healthy.URL})
 	router := gin.New()
-	router.POST("/build-bot/trigger", func(c *gin.Context) {
+	router.POST("/api/build-bot/trigger", func(c *gin.Context) {
 		proxy.forward(c, unavailableURL, "/api/trigger")
 	})
 
 	reqBody := `{"env_name":"env","version":"retry","uss_url":"uss://"}`
-	triggerReq := httptest.NewRequest(http.MethodPost, "/build-bot/trigger", strings.NewReader(reqBody))
+	triggerReq := httptest.NewRequest(http.MethodPost, "/api/build-bot/trigger", strings.NewReader(reqBody))
 	triggerReq.Header.Set("Content-Type", "application/json")
 	triggerResp := httptest.NewRecorder()
 	router.ServeHTTP(triggerResp, triggerReq)
@@ -226,9 +242,9 @@ func TestBuildBotProxyAllowsReturnedTargetHeaderForTaskStream(t *testing.T) {
 
 	proxy := NewBuildBotProxy([]string{backendOne.URL, backendTwo.URL})
 	router := gin.New()
-	proxy.RegisterRoutes(router.Group("/build-bot"))
+	proxy.RegisterRoutes(router.Group("/api/build-bot"))
 
-	streamReq := httptest.NewRequest(http.MethodGet, "/build-bot/tasks/task-two/stream", nil)
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/task-two/stream", nil)
 	streamReq.Header.Set(headerBuildBotTarget, backendTwo.URL)
 	streamResp := httptest.NewRecorder()
 	router.ServeHTTP(streamResp, streamReq)

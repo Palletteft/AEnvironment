@@ -43,7 +43,6 @@ var (
 	tokenCacheTTLMinutes int
 	cleanupInterval      string
 	buildBotPort         int
-	buildBotDockerPort   int
 )
 
 func defaultBackendAddr() string {
@@ -61,7 +60,6 @@ func init() {
 
 	pflag.StringVar(&cleanupInterval, "cleanup-interval", "5m", "Cleanup service interval (e.g., 5m, 1h)")
 	pflag.IntVar(&buildBotPort, "build-bot-port", 0, "Build-bot worker HTTP port override")
-	pflag.IntVar(&buildBotDockerPort, "build-bot-docker-port", 0, "Build-bot Docker daemon port override for pooled local backend")
 }
 
 func healthChecker(c *gin.Context) {
@@ -123,8 +121,6 @@ func main() {
 
 	// Build service registry: register all available backends
 	serviceRegistry := service.NewEnvInstanceServiceRegistry()
-	buildBotServiceRegistry := service.NewEnvInstanceServiceRegistry()
-	buildBotCleanupRegistry := service.NewEnvInstanceServiceRegistry()
 
 	// sandbox backend (always available via config center)
 	var sandboxRegistry *service.SandboxRegistry
@@ -138,7 +134,6 @@ func main() {
 		}
 		sandboxSvc := service.NewSandboxEnvInstanceService(sbAPIKey, sbAPIURL, sandboxStore)
 		serviceRegistry.Register("sandbox", sandboxSvc)
-		buildBotServiceRegistry.Register("sandbox", sandboxSvc)
 		sandboxRegistry = sandboxSvc.Registry
 		sandboxTemplateController = controller.NewSandboxTemplateController(
 			service.NewSandboxTemplateService(sbAPIKey, sbAPIURL),
@@ -151,26 +146,18 @@ func main() {
 		scheduleAddr := appconfig.AppCf.ScheduleConfig.Addr
 		k8sClient := service.NewScheduleClient(scheduleAddr)
 		serviceRegistry.Register("k8s", k8sClient)
-		buildBotServiceRegistry.Register("k8s", k8sClient)
 		envServiceController = controller.NewEnvServiceController(k8sClient, backendClient, redisClient)
 
 		standardClient := service.NewEnvInstanceClient(scheduleAddr)
 		faasClient := service.NewFaaSClient(scheduleAddr)
 		serviceRegistry.Register("standard", standardClient)
 		serviceRegistry.Register("faas", faasClient)
-		buildBotServiceRegistry.Register("standard", standardClient)
-		buildBotServiceRegistry.Register("faas", faasClient)
 	}
 
 	// local backend (always available)
 	serviceRegistry.Register("local", service.NewDockerEnvInstanceService())
-	dockerHosts := appconfig.BuildBotDockerHosts(buildBotDockerPort)
-	buildBotLocalService := service.NewDockerEnvInstanceServiceWithHosts(dockerHosts)
-	buildBotServiceRegistry.Register("local", buildBotLocalService)
-	buildBotCleanupRegistry.Register("build-bot-local", buildBotLocalService)
 
 	envInstanceController := controller.NewEnvInstanceController(serviceRegistry, backendClient, redisClient, sandboxRegistry)
-	buildBotEnvInstanceController := controller.NewEnvInstanceController(buildBotServiceRegistry, backendClient, redisClient, sandboxRegistry)
 
 	// Main route configuration
 	mainRouter.POST("/env-instance",
@@ -208,19 +195,10 @@ func main() {
 	buildBotTargets := appconfig.BuildBotHTTPTargets(buildBotPort)
 	log.Printf("build-bot proxy target pool loaded: %d target(s)", len(buildBotTargets))
 	buildBotProxy := controller.NewBuildBotProxy(buildBotTargets)
-	buildBotGroup := mainRouter.Group("/build-bot",
+	buildBotGroup := mainRouter.Group("/api/build-bot",
 		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
 		middleware.RateLimit(qps))
 	buildBotProxy.RegisterRoutes(buildBotGroup)
-	buildBotEnvGroup := mainRouter.Group("/build-bot/env-instance")
-	buildBotEnvGroup.POST("",
-		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
-		middleware.InstanceLimitMiddleware(redisClient),
-		middleware.RateLimit(qps),
-		buildBotEnvInstanceController.CreateEnvInstance)
-	buildBotEnvGroup.GET("/:id/list", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), buildBotEnvInstanceController.ListEnvInstances)
-	buildBotEnvGroup.GET("/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), buildBotEnvInstanceController.GetEnvInstance)
-	buildBotEnvGroup.DELETE("/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), buildBotEnvInstanceController.DeleteEnvInstance)
 
 	// MCP dedicated routing engine
 	mcpLogger := middleware.InitLogger("./log/api-service-mcp.log")
@@ -254,10 +232,6 @@ func main() {
 		WithMetrics(middleware.IncrementCleanupSuccess, middleware.IncrementCleanupFailure)
 	go cleanManager.Start()
 	defer cleanManager.Stop()
-	buildBotCleanManager := service.NewAEnvCleanManager(buildBotCleanupRegistry, interval).
-		WithMetrics(middleware.IncrementCleanupSuccess, middleware.IncrementCleanupFailure)
-	go buildBotCleanManager.Start()
-	defer buildBotCleanManager.Stop()
 
 	// Block main goroutine
 	select {}

@@ -1,0 +1,147 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type fakeImageSigner struct {
+	images []string
+	err    error
+}
+
+func (f *fakeImageSigner) SignImage(_ context.Context, _ *Task, image string) error {
+	f.images = append(f.images, image)
+	return f.err
+}
+
+type fakeAutoSandboxTemplateManager struct {
+	specs []AutoSandboxTemplateSpec
+	err   error
+}
+
+func (f *fakeAutoSandboxTemplateManager) EnsureAutoSandboxTemplate(_ context.Context, _ *Task, spec AutoSandboxTemplateSpec) error {
+	f.specs = append(f.specs, spec)
+	return f.err
+}
+
+func TestAutoSandboxTemplateNameSanitizesNameAndVersion(t *testing.T) {
+	t.Parallel()
+
+	got := AutoSandboxTemplateName("MCP Hello_World", "1.0.0")
+	if got != "aenv-mcp-hello-world-1-0-0" {
+		t.Fatalf("expected sanitized template name, got %q", got)
+	}
+
+	long := AutoSandboxTemplateName("very-long-env-name-with-many-many-many-segments-for-template-name", "1.0.0")
+	if len(long) > 63 {
+		t.Fatalf("expected template name <= 63 chars, got %d: %q", len(long), long)
+	}
+}
+
+func TestSignBuiltImageFetchesEnvDetailAndSignsImage(t *testing.T) {
+	t.Parallel()
+
+	signer := &fakeImageSigner{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/env-detail" {
+			t.Fatalf("expected /env-detail, got %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("name") != "demo" || r.URL.Query().Get("version") != "1.0.0" {
+			t.Fatalf("unexpected query: %s", r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"code":    0,
+			"data": map[string]interface{}{
+				"name":    "demo",
+				"version": "1.0.0",
+				"artifacts": []map[string]interface{}{
+					{"type": "image", "content": "harbor.example.com/demo:1.0.0"},
+				},
+				"deploy_config": map[string]interface{}{
+					"cpu":    "2C",
+					"memory": "4Gi",
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	pool := NewPool(1, t.TempDir(), t.TempDir(), server.URL, "", 0, WithImageSigner(signer))
+	task := &Task{EnvName: "demo", Version: "1.0.0"}
+	env, image, err := pool.signBuiltImage(context.Background(), task)
+	if err != nil {
+		t.Fatalf("signBuiltImage returned error: %v", err)
+	}
+	if image != "harbor.example.com/demo:1.0.0" || env.GetImage() != image {
+		t.Fatalf("unexpected image: env=%q image=%q", env.GetImage(), image)
+	}
+	if len(signer.images) != 1 || signer.images[0] != image {
+		t.Fatalf("expected signer to receive %q, got %v", image, signer.images)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateSkipsUserTemplate(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAutoSandboxTemplateManager{}
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(manager))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl", "cpu": "2C", "memory": "4Gi"},
+	}
+
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err != nil {
+		t.Fatalf("ensureAutoSandboxTemplate returned error: %v", err)
+	}
+	if len(manager.specs) != 0 {
+		t.Fatalf("expected no auto template calls, got %v", manager.specs)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateBuildsSpec(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAutoSandboxTemplateManager{}
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(manager))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
+	}
+
+	image := "harbor.example.com/demo:1.0.0"
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, image); err != nil {
+		t.Fatalf("ensureAutoSandboxTemplate returned error: %v", err)
+	}
+	if len(manager.specs) != 1 {
+		t.Fatalf("expected 1 auto template call, got %d", len(manager.specs))
+	}
+	spec := manager.specs[0]
+	if spec.Name != "aenv-demo-1-0-0" || spec.RefImage != image || spec.CPU != "2C" || spec.Memory != "4Gi" {
+		t.Fatalf("unexpected auto template spec: %#v", spec)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateRequiresCPUAndMemory(t *testing.T) {
+	t.Parallel()
+
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(&fakeAutoSandboxTemplateManager{}))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"cpu": "2C"},
+	}
+
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err == nil {
+		t.Fatalf("expected memory validation error")
+	}
+}

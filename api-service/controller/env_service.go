@@ -20,10 +20,16 @@ import (
 	"api-service/service"
 	"api-service/util"
 	backendmodels "envhub/models"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
 
 	log "api-service/logger"
 	"github.com/gin-gonic/gin"
 )
+
+var envServiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
 
 // EnvServiceController handles EnvService operations
 type EnvServiceController struct {
@@ -48,6 +54,43 @@ func NewEnvServiceController(
 		backendClient:  backendClient,
 		redisClient:    redisClient,
 	}
+}
+
+func validateEnvServiceID(rawID string) (string, error) {
+	id := strings.TrimSpace(rawID)
+	if id == "" {
+		return "", fmt.Errorf("missing id parameter")
+	}
+	if !envServiceIDPattern.MatchString(id) {
+		return "", fmt.Errorf("invalid id parameter")
+	}
+	return id, nil
+}
+
+func envServiceIDFromContext(c *gin.Context) (string, error) {
+	return validateEnvServiceID(url.PathEscape(c.Param("id")))
+}
+
+func envServiceListIDFromContext(c *gin.Context) (string, error) {
+	escapedID := url.PathEscape(c.Param("id"))
+	if escapedID == "%2A" {
+		return "", nil
+	}
+	return validateEnvServiceID(escapedID)
+}
+
+func validateEnvServiceFilterName(escapedName string) (string, error) {
+	name, err := url.QueryUnescape(strings.TrimSpace(escapedName))
+	if err != nil {
+		return "", fmt.Errorf("invalid envName parameter")
+	}
+	if name == "" {
+		return "", nil
+	}
+	if !envServiceIDPattern.MatchString(escapedName) {
+		return "", fmt.Errorf("invalid envName parameter")
+	}
+	return name, nil
 }
 
 // CreateEnvServiceRequest represents the request body for creating an EnvService
@@ -173,9 +216,9 @@ func (ctrl *EnvServiceController) CreateEnvService(c *gin.Context) {
 // GetEnvService retrieves a single EnvService
 // GET /env-service/:id
 func (ctrl *EnvServiceController) GetEnvService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		backendmodels.JSONErrorWithMessage(c, 400, "Missing id parameter")
+	id, err := envServiceIDFromContext(c)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, err.Error())
 		return
 	}
 	// Call ScheduleClient to query Service
@@ -190,9 +233,9 @@ func (ctrl *EnvServiceController) GetEnvService(c *gin.Context) {
 // DeleteEnvService deletes an EnvService
 // DELETE /env-service/:id?deleteStorage=true
 func (ctrl *EnvServiceController) DeleteEnvService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		backendmodels.JSONErrorWithMessage(c, 400, "Missing id parameter")
+	id, err := envServiceIDFromContext(c)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, err.Error())
 		return
 	}
 
@@ -222,9 +265,9 @@ type UpdateEnvServiceRequest struct {
 // UpdateEnvService updates an EnvService (replicas, image, env vars)
 // PUT /env-service/:id
 func (ctrl *EnvServiceController) UpdateEnvService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		backendmodels.JSONErrorWithMessage(c, 400, "Missing id parameter")
+	id, err := envServiceIDFromContext(c)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, err.Error())
 		return
 	}
 
@@ -253,11 +296,10 @@ func (ctrl *EnvServiceController) UpdateEnvService(c *gin.Context) {
 // ListEnvServices lists EnvServices
 // GET /env-service/:id/list
 func (ctrl *EnvServiceController) ListEnvServices(c *gin.Context) {
-	id := c.Param("id")
-
-	// Handle wildcard "*" as "list all services"
-	if id == "*" {
-		id = ""
+	id, err := envServiceListIDFromContext(c)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, err.Error())
+		return
 	}
 
 	// Extract envName from id or query parameter
@@ -266,7 +308,11 @@ func (ctrl *EnvServiceController) ListEnvServices(c *gin.Context) {
 		name, _ := util.SplitEnvNameVersion(id)
 		envName = name
 	} else {
-		envName = c.Query("envName")
+		envName, err = validateEnvServiceFilterName(url.QueryEscape(c.Query("envName")))
+		if err != nil {
+			backendmodels.JSONErrorWithMessage(c, 400, err.Error())
+			return
+		}
 	}
 
 	services, err := ctrl.scheduleClient.ListServices(envName)

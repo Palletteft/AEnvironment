@@ -29,17 +29,18 @@ const (
 )
 
 type Task struct {
-	ID         string       `json:"id"`
-	EnvName    string       `json:"env_name"`
-	Version    string       `json:"version"`
-	USSUrl     string       `json:"uss_url"`
-	Status     TaskStatus   `json:"status"`
-	CreatedAt  time.Time    `json:"created_at"`
-	StartedAt  *time.Time   `json:"started_at,omitempty"`
-	FinishedAt *time.Time   `json:"finished_at,omitempty"`
-	Logs       []string     `json:"logs"`
-	Error      string       `json:"error,omitempty"`
-	mu         sync.RWMutex `json:"-"`
+	ID                     string       `json:"id"`
+	EnvName                string       `json:"env_name"`
+	Version                string       `json:"version"`
+	USSUrl                 string       `json:"uss_url"`
+	PrepareSandboxTemplate bool         `json:"prepare_sandbox_template,omitempty"`
+	Status                 TaskStatus   `json:"status"`
+	CreatedAt              time.Time    `json:"created_at"`
+	StartedAt              *time.Time   `json:"started_at,omitempty"`
+	FinishedAt             *time.Time   `json:"finished_at,omitempty"`
+	Logs                   []string     `json:"logs"`
+	Error                  string       `json:"error,omitempty"`
+	mu                     sync.RWMutex `json:"-"`
 }
 
 func isTerminalStatus(status TaskStatus) bool {
@@ -76,21 +77,41 @@ type Pool struct {
 	workDir  string
 	storeDir string
 	// envhub backend base URL, e.g. http://envhub.internal
-	envhubBase     string
-	pipelineAPIKey string
-	taskTimeout    time.Duration
-	queue          chan *Task
-	tasks          map[string]*Task
-	mu             sync.RWMutex
-	cancelFuncs    map[string]context.CancelFunc
-	cancelMu       sync.Mutex
-	gcMu           sync.Mutex
-	stopCh         chan struct{}
-	wg             sync.WaitGroup
+	envhubBase      string
+	pipelineAPIKey  string
+	taskTimeout     time.Duration
+	imageSigner     ImageSigner
+	templateManager AutoSandboxTemplateManager
+	queue           chan *Task
+	tasks           map[string]*Task
+	mu              sync.RWMutex
+	cancelFuncs     map[string]context.CancelFunc
+	cancelMu        sync.Mutex
+	gcMu            sync.Mutex
+	stopCh          chan struct{}
+	wg              sync.WaitGroup
 }
 
-func NewPool(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, taskTimeout time.Duration) *Pool {
-	return &Pool{
+type PoolOption func(*Pool)
+
+type SubmitOptions struct {
+	PrepareSandboxTemplate bool
+}
+
+func WithImageSigner(signer ImageSigner) PoolOption {
+	return func(p *Pool) {
+		p.imageSigner = signer
+	}
+}
+
+func WithAutoSandboxTemplateManager(manager AutoSandboxTemplateManager) PoolOption {
+	return func(p *Pool) {
+		p.templateManager = manager
+	}
+}
+
+func NewPool(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, taskTimeout time.Duration, opts ...PoolOption) *Pool {
+	p := &Pool{
 		workers:        workers,
 		workDir:        workDir,
 		storeDir:       storeDir,
@@ -102,6 +123,10 @@ func NewPool(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, 
 		cancelFuncs:    make(map[string]context.CancelFunc),
 		stopCh:         make(chan struct{}),
 	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
 // CancelTask cancels a running task by its ID. Returns true if the task was found and cancelled.
@@ -138,15 +163,20 @@ func (p *Pool) Stop() {
 	p.wg.Wait()
 }
 
-func (p *Pool) Submit(envName, version, ussURL string) *Task {
+func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) *Task {
+	var options SubmitOptions
+	if len(opts) > 0 {
+		options = opts[0]
+	}
 	t := &Task{
-		ID:        uuid.New().String(),
-		EnvName:   envName,
-		Version:   version,
-		USSUrl:    ussURL,
-		Status:    StatusPending,
-		CreatedAt: time.Now(),
-		Logs:      []string{},
+		ID:                     uuid.New().String(),
+		EnvName:                envName,
+		Version:                version,
+		USSUrl:                 ussURL,
+		PrepareSandboxTemplate: options.PrepareSandboxTemplate,
+		Status:                 StatusPending,
+		CreatedAt:              time.Now(),
+		Logs:                   []string{},
 	}
 	p.mu.Lock()
 	p.tasks[t.ID] = t
@@ -320,6 +350,9 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.appendLog(fmt.Sprintf("  version: %s", t.Version))
 	t.appendLog(fmt.Sprintf("  source:  %s", t.USSUrl))
 	t.appendLog(fmt.Sprintf("  started: %s  timeout: %s", now.Format("2006-01-02 15:04:05"), timeoutDesc))
+	if t.PrepareSandboxTemplate {
+		t.appendLog("  sandbox template preparation: enabled")
+	}
 
 	buildDir := filepath.Join(p.workDir, t.ID)
 	absDir, err := filepath.Abs(buildDir)
@@ -337,9 +370,14 @@ func (p *Pool) processTask(workerID int, t *Task) {
 		p.persistTask(t)
 	}()
 
+	totalSteps := 2
+	if t.PrepareSandboxTemplate {
+		totalSteps = 4
+	}
+
 	// Step 1: download
 	t.appendLog("")
-	t.appendLog("─── Step 1/2: Download source ───")
+	t.appendLog(fmt.Sprintf("─── Step 1/%d: Download source ───", totalSteps))
 	if err := p.downloadViaEnvhub(ctx, t, t.USSUrl, absDir); err != nil {
 		if ctx.Err() != nil {
 			p.failTask(t, fmt.Sprintf("download %s: %v", ctx.Err(), err))
@@ -352,7 +390,7 @@ func (p *Pool) processTask(workerID int, t *Task) {
 
 	// Step 2: aenv build --push
 	t.appendLog("")
-	t.appendLog("─── Step 2/2: aenv build --push ───")
+	t.appendLog(fmt.Sprintf("─── Step 2/%d: aenv build --push ───", totalSteps))
 	p.persistTask(t)
 	if err := runAenvBuild(ctx, t, absDir); err != nil {
 		if ctx.Err() != nil {
@@ -361,6 +399,23 @@ func (p *Pool) processTask(workerID int, t *Task) {
 			p.failTask(t, fmt.Sprintf("aenv build failed: %v", err))
 		}
 		return
+	}
+
+	if t.PrepareSandboxTemplate {
+		t.appendLog("")
+		t.appendLog("─── Step 3/4: Sign built image ───")
+		env, image, err := p.signBuiltImage(ctx, t)
+		if err != nil {
+			p.failTask(t, fmt.Sprintf("image signing failed: %v", err))
+			return
+		}
+
+		t.appendLog("")
+		t.appendLog("─── Step 4/4: Prepare sandbox template ───")
+		if err := p.ensureAutoSandboxTemplate(ctx, t, env, image); err != nil {
+			p.failTask(t, fmt.Sprintf("sandbox template preparation failed: %v", err))
+			return
+		}
 	}
 
 	fin := time.Now()

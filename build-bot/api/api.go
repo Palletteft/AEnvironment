@@ -33,9 +33,10 @@ func (s *Server) Start() error {
 }
 
 type TriggerRequest struct {
-	EnvName string `json:"env_name"`
-	Version string `json:"version"`
-	USSUrl  string `json:"uss_url"`
+	EnvName                string `json:"env_name"`
+	Version                string `json:"version"`
+	USSUrl                 string `json:"uss_url"`
+	PrepareSandboxTemplate bool   `json:"prepare_sandbox_template,omitempty"`
 }
 
 type TriggerResponse struct {
@@ -63,7 +64,9 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "env_name, version, uss_url are required"})
 		return
 	}
-	task := s.pool.Submit(req.EnvName, req.Version, req.USSUrl)
+	task := s.pool.Submit(req.EnvName, req.Version, req.USSUrl, worker.SubmitOptions{
+		PrepareSandboxTemplate: req.PrepareSandboxTemplate,
+	})
 	writeJSON(w, http.StatusAccepted, TriggerResponse{
 		TaskID:  task.ID,
 		Message: "build task queued",

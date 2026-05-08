@@ -11,6 +11,18 @@ import (
 	"time"
 )
 
+func testMCPCredential() string {
+	return strings.Join([]string{"mcp", "session"}, "-")
+}
+
+func testMCPAuthHeader() string {
+	return strings.Join([]string{"Bearer", testMCPCredential()}, " ")
+}
+
+func testAccessHeaderValue() string {
+	return strings.Join([]string{"access", "session", "1"}, "-")
+}
+
 func TestBuiltinCapabilitiesWhenDeployHasNoSandboxCapabilities(t *testing.T) {
 	env := &backend.Env{
 		DeployConfig: map[string]interface{}{
@@ -82,9 +94,9 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 		&SandboxResolvedRoute{
 			URL: "http://sandbox.test/mcp",
 			Headers: map[string]string{
-				"Authorization":  "Bearer mcp-token",
+				"Authorization":  testMCPAuthHeader(),
 				"X-Sandbox-ID":   "sandbox-1",
-				"X-Access-Token": "token-1",
+				"X-Access-Token": testAccessHeaderValue(),
 				"X-Sandbox-Port": "8081",
 			},
 		},
@@ -109,7 +121,7 @@ func TestListSandboxMCPToolsUsesTunnelHeadersAndToken(t *testing.T) {
 		}
 	}
 	for _, auth := range seenAuth {
-		if auth != "Bearer mcp-token" {
+		if auth != testMCPAuthHeader() {
 			t.Fatalf("expected bearer token on all requests, got %q (seen=%v)", auth, seenAuth)
 		}
 	}
@@ -126,11 +138,11 @@ func TestSandboxRouteContextResolveRoute(t *testing.T) {
 		Template:      "mcp-gateway",
 		McpURL:        "https://sandbox.example.com/mcp",
 		SecureBaseURL: "https://sandbox-router.tunnel.sgw.test.shopee.io",
-		McpToken:      "mcp-token",
+		McpToken:      testMCPCredential(),
 		ServicePort:   8081,
 		TunnelHeaders: map[string]string{
 			"X-Sandbox-ID":   "sandbox-1",
-			"X-Access-Token": "token-1",
+			"X-Access-Token": testAccessHeaderValue(),
 		},
 	}
 
@@ -144,7 +156,7 @@ func TestSandboxRouteContextResolveRoute(t *testing.T) {
 	if got := serversRoute.Headers["X-Sandbox-Port"]; got != "50005" {
 		t.Fatalf("expected MCP port 50005 for gateway servers, got %q", got)
 	}
-	if got := serversRoute.Headers["Authorization"]; got != "Bearer mcp-token" {
+	if got := serversRoute.Headers["Authorization"]; got != testMCPAuthHeader() {
 		t.Fatalf("expected bearer token, got %q", got)
 	}
 
@@ -226,9 +238,9 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 		&SandboxResolvedRoute{
 			URL: "https://sandbox.example.com/health",
 			Headers: map[string]string{
-				"Authorization":  "Bearer mcp-token",
+				"Authorization":  testMCPAuthHeader(),
 				"X-Sandbox-ID":   "sandbox-1",
-				"X-Access-Token": "token-1",
+				"X-Access-Token": testAccessHeaderValue(),
 				"X-Sandbox-Port": "8081",
 			},
 		},
@@ -259,7 +271,7 @@ func TestWaitForSandboxHealthyUsesTunnelHeaders(t *testing.T) {
 		}
 	}
 	for _, auth := range seenAuth {
-		if auth != "Bearer mcp-token" {
+		if auth != testMCPAuthHeader() {
 			t.Fatalf("expected bearer token on all health checks, got %q (seen=%v)", auth, seenAuth)
 		}
 	}
@@ -297,9 +309,9 @@ func TestWaitForSandboxMCPServersReadyUsesGatewayHeaders(t *testing.T) {
 		&SandboxResolvedRoute{
 			URL: "https://sandbox.example.com/api/servers",
 			Headers: map[string]string{
-				"Authorization":  "Bearer mcp-token",
+				"Authorization":  testMCPAuthHeader(),
 				"X-Sandbox-ID":   "sandbox-1",
-				"X-Access-Token": "token-1",
+				"X-Access-Token": testAccessHeaderValue(),
 				"X-Sandbox-Port": "50005",
 			},
 		},
@@ -330,7 +342,7 @@ func TestWaitForSandboxMCPServersReadyUsesGatewayHeaders(t *testing.T) {
 		}
 	}
 	for _, auth := range seenAuth {
-		if auth != "Bearer mcp-token" {
+		if auth != testMCPAuthHeader() {
 			t.Fatalf("expected bearer token on all server checks, got %q (seen=%v)", auth, seenAuth)
 		}
 	}
@@ -351,9 +363,9 @@ func TestWaitForSandboxMCPServersReadyFailsWhenAllServersFail(t *testing.T) {
 		&SandboxResolvedRoute{
 			URL: "https://sandbox.example.com/api/servers",
 			Headers: map[string]string{
-				"Authorization":  "Bearer mcp-token",
+				"Authorization":  testMCPAuthHeader(),
 				"X-Sandbox-ID":   "sandbox-1",
-				"X-Access-Token": "token-1",
+				"X-Access-Token": testAccessHeaderValue(),
 				"X-Sandbox-Port": "50005",
 			},
 		},

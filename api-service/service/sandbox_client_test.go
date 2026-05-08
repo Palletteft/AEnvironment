@@ -2,16 +2,52 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	backend "envhub/models"
 
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
+	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
 )
 
 func newTestSandboxService() *SandboxEnvInstanceService {
 	return NewSandboxEnvInstanceService("fake-key", "https://fake.api", NewMemorySandboxStore())
+}
+
+type fakeSandboxTemplateLifecycleManager struct {
+	templates   map[string]*sandboxtemplate.TemplateInfo
+	getCalls    []string
+	activeCalls []string
+	getErr      error
+	activeErr   error
+}
+
+func (f *fakeSandboxTemplateLifecycleManager) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {
+	f.getCalls = append(f.getCalls, name)
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	info, ok := f.templates[name]
+	if !ok {
+		return nil, fmt.Errorf("template %q not found", name)
+	}
+	cloned := *info
+	return &cloned, nil
+}
+
+func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActive(_ context.Context, name string) (*sandboxtemplate.TemplateInfo, error) {
+	f.activeCalls = append(f.activeCalls, name)
+	if f.activeErr != nil {
+		return nil, f.activeErr
+	}
+	info, ok := f.templates[name]
+	if !ok {
+		return nil, fmt.Errorf("template %q not found", name)
+	}
+	cloned := *info
+	return &cloned, nil
 }
 
 // --- resolveTemplate ---
@@ -42,6 +78,126 @@ func TestResolveTemplate_IgnoresBuildConfig(t *testing.T) {
 	}
 	if got := svc.resolveTemplate(env); got != "base" {
 		t.Errorf("expected 'base' (BuildConfig should be ignored), got %q", got)
+	}
+}
+
+func TestResolveTemplateForCreate_ExplicitTemplateSkipsAutoTemplate(t *testing.T) {
+	svc := newTestSandboxService()
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{},
+	}
+	svc.templateManager = manager
+	env := &backend.Env{
+		Name:    "demo",
+		Version: "1.0.0",
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
+		},
+		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl"},
+	}
+
+	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+	if err != nil {
+		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
+	}
+	if resolved.Name != "custom-tpl" || resolved.UsesAuto {
+		t.Fatalf("expected explicit custom template, got %#v", resolved)
+	}
+	if len(manager.getCalls) != 0 || len(manager.activeCalls) != 0 {
+		t.Fatalf("expected no auto template calls, got get=%v active=%v", manager.getCalls, manager.activeCalls)
+	}
+}
+
+func TestResolveTemplateForCreate_UsesAutoTemplateWhenAvailable(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		Name:    "demo",
+		Version: "1.0.0",
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
+		},
+		DeployConfig: map[string]interface{}{},
+	}
+	autoName := autoSandboxTemplateName(env.Name, env.Version)
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{
+			autoName: &sandboxtemplate.TemplateInfo{
+				TemplateName: autoName,
+				RefImage:     "harbor.example.com/demo:1.0.0",
+			},
+		},
+	}
+	svc.templateManager = manager
+
+	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+	if err != nil {
+		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
+	}
+	if resolved.Name != autoName || !resolved.UsesAuto {
+		t.Fatalf("expected auto template %q, got %#v", autoName, resolved)
+	}
+	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != autoName {
+		t.Fatalf("expected activation for %q, got %v", autoName, manager.activeCalls)
+	}
+}
+
+func TestResolveTemplateForCreate_FallsBackToBaseWhenAutoTemplateMissing(t *testing.T) {
+	svc := newTestSandboxService()
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{},
+	}
+	svc.templateManager = manager
+	env := &backend.Env{
+		Name:    "demo",
+		Version: "1.0.0",
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
+		},
+		DeployConfig: map[string]interface{}{},
+	}
+
+	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+	if err != nil {
+		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
+	}
+	if resolved.Name != "base" || resolved.UsesAuto {
+		t.Fatalf("expected base fallback, got %#v", resolved)
+	}
+	if len(manager.activeCalls) != 0 {
+		t.Fatalf("expected no activation calls, got %v", manager.activeCalls)
+	}
+}
+
+func TestResolveTemplateForCreate_FallsBackToBaseOnImageMismatch(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		Name:    "demo",
+		Version: "1.0.0",
+		Artifacts: []backend.Artifact{
+			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
+		},
+		DeployConfig: map[string]interface{}{},
+	}
+	autoName := autoSandboxTemplateName(env.Name, env.Version)
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{
+			autoName: &sandboxtemplate.TemplateInfo{
+				TemplateName: autoName,
+				RefImage:     "harbor.example.com/demo:old",
+			},
+		},
+	}
+	svc.templateManager = manager
+
+	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+	if err != nil {
+		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
+	}
+	if resolved.Name != "base" || resolved.UsesAuto {
+		t.Fatalf("expected base fallback, got %#v", resolved)
+	}
+	if len(manager.activeCalls) != 0 {
+		t.Fatalf("expected no activation calls, got %v", manager.activeCalls)
 	}
 }
 

@@ -446,8 +446,7 @@ You can configure the API URL using environment variables:
 # Set API URL (must include port 8080)
 export AENV_SYSTEM_URL=http://api-service:8080
 
-# Set API key (if authentication is enabled)
-export AENV_API_KEY=your-token-here
+# Set the CLI auth key from your shell or secret manager if authentication is enabled.
 
 # Then run the command
 aenv instances
@@ -456,7 +455,7 @@ aenv instances
 #### Instances Notes
 
 - **API URL**: The CLI automatically uses port 8080 for the system URL. If you provide a URL with a different port, it will be adjusted.
-- **Authentication**: If token authentication is enabled, set the `AENV_API_KEY` environment variable
+- **Authentication**: If token authentication is enabled, set the CLI auth key through your shell or secret manager
 - **Instance ID Format**: Instance IDs typically follow the pattern `environment-name-randomid` (e.g., `test01-tb9gp8`)
 - **Filtering**: Use `--name` to filter by environment name, optionally combined with `--version` for more specific filtering
 

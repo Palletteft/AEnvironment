@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	log "api-service/logger"
@@ -44,6 +46,26 @@ func NewScheduleClient(baseURL string) *ScheduleClient {
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+func (c *ScheduleClient) serviceURL(serviceName string) (string, error) {
+	name := strings.TrimSpace(serviceName)
+	if name == "" {
+		return "", fmt.Errorf("service name is required")
+	}
+	return fmt.Sprintf("%s/services/%s", strings.TrimRight(c.baseURL, "/"), url.PathEscape(name)), nil
+}
+
+func (c *ScheduleClient) servicesURL(envName string) string {
+	baseURL := strings.TrimRight(c.baseURL, "/") + "/services"
+	envName = strings.TrimSpace(envName)
+	if envName == "" {
+		return baseURL
+	}
+
+	query := url.Values{}
+	query.Set("envName", envName)
+	return baseURL + "?" + query.Encode()
 }
 
 // CreatePod creates a Pod
@@ -263,7 +285,10 @@ func (c *ScheduleClient) CreateService(req *backend.Env) (*models.EnvService, er
 
 // GetService queries a Service
 func (c *ScheduleClient) GetService(serviceName string) (*models.EnvService, error) {
-	url := fmt.Sprintf("%s/services/%s", c.baseURL, serviceName)
+	url, err := c.serviceURL(serviceName)
+	if err != nil {
+		return nil, err
+	}
 
 	httpReq, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -303,7 +328,10 @@ func (c *ScheduleClient) GetService(serviceName string) (*models.EnvService, err
 
 // DeleteService deletes a Service
 func (c *ScheduleClient) DeleteService(serviceName string, deleteStorage bool) (bool, error) {
-	url := fmt.Sprintf("%s/services/%s", c.baseURL, serviceName)
+	url, err := c.serviceURL(serviceName)
+	if err != nil {
+		return false, err
+	}
 	if deleteStorage {
 		url += "?deleteStorage=true"
 	}
@@ -352,7 +380,10 @@ type UpdateServiceRequest struct {
 
 // UpdateService updates a Service (replicas, image, env vars)
 func (c *ScheduleClient) UpdateService(serviceName string, updateReq *UpdateServiceRequest) (*models.EnvService, error) {
-	url := fmt.Sprintf("%s/services/%s", c.baseURL, serviceName)
+	url, err := c.serviceURL(serviceName)
+	if err != nil {
+		return nil, err
+	}
 
 	jsonData, err := json.Marshal(updateReq)
 	if err != nil {
@@ -420,10 +451,7 @@ type ServiceListResponse struct {
 
 // ListServices lists services, optionally filtered by environment name
 func (c *ScheduleClient) ListServices(envName string) ([]*models.EnvService, error) {
-	url := fmt.Sprintf("%s/services", c.baseURL)
-	if envName != "" {
-		url = fmt.Sprintf("%s/services?envName=%s", c.baseURL, envName)
-	}
+	url := c.servicesURL(envName)
 
 	httpReq, err := http.NewRequest("GET", url, nil)
 	if err != nil {

@@ -545,11 +545,12 @@ SANDBOX_REGISTRY_NAMESPACE = "ai-infra"
 class RemoteArtifactBuilder(ArtifactBuilder):
     """Triggers a remote build_bot service and streams logs locally.
 
-    Requires ``build_config.build_bot`` in cli_config.json:
+    Uses the api-service build-bot proxy by default. Optional
+    ``build_config.build_bot`` in cli_config.json can override the proxy base:
         {
           "type": "remote",
           "build_bot": {
-            "url": "http://build-bot.internal:8080"
+            "url": "https://compass.llm.shopee.io/aenv-api-service/api/build-bot"
           },
           ...
         }
@@ -558,12 +559,27 @@ class RemoteArtifactBuilder(ArtifactBuilder):
     ``ctx.build_config["uss_url"]`` with the USS directory path.
     """
 
-    DEFAULT_BOT_URL = "http://10.71.0.123:8089"
+    DEFAULT_BOT_PATH = "api/build-bot"
+    ROUTE_HEADER = "AEnv-BuildBot-Target"
 
     def __init__(self, config: dict):
         build_bot_cfg = config.get("build_bot", {})
-        self.bot_url = (build_bot_cfg.get("url", "") or self.DEFAULT_BOT_URL).rstrip("/")
+        self.bot_url = (build_bot_cfg.get("url", "") or self.default_bot_url()).rstrip("/")
+        self.route_target = ""
         self.config = config
+
+    @classmethod
+    def default_bot_url(cls) -> str:
+        from cli.utils.api_helpers import get_system_url
+
+        return f"{get_system_url().rstrip('/')}/{cls.DEFAULT_BOT_PATH}"
+
+    def _auth_headers(self) -> dict:
+        from cli.utils.api_helpers import get_api_headers
+
+        headers = get_api_headers()
+        headers.pop("Content-Type", None)
+        return headers
 
     def trigger(self, ctx: ArtifactBuildContext):
         import json as _json
@@ -581,13 +597,14 @@ class RemoteArtifactBuilder(ArtifactBuilder):
             "uss_url":  uss_url,
         }).encode()
         req = urllib.request.Request(
-            f"{self.bot_url}/api/trigger",
+            f"{self.bot_url}/trigger",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={**self._auth_headers(), "Content-Type": "application/json"},
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
+                self.route_target = resp.headers.get(self.ROUTE_HEADER, "")
                 result = _json.loads(resp.read())
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")
@@ -612,8 +629,11 @@ class RemoteArtifactBuilder(ArtifactBuilder):
         import urllib.error
         import socket
 
-        url = f"{self.bot_url}/api/tasks/{task_id}/stream"
-        req = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
+        url = f"{self.bot_url}/tasks/{task_id}/stream"
+        headers = {**self._auth_headers(), "Accept": "text/event-stream"}
+        if self.route_target:
+            headers[self.ROUTE_HEADER] = self.route_target
+        req = urllib.request.Request(url, headers=headers)
 
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:

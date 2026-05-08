@@ -447,6 +447,9 @@ asyncio.run(recommended_usage())
 #### Complete Configuration Example
 
 ```python
+model_auth_value = load_model_auth_value()
+aenv_auth_value = load_aenv_auth_value()
+
 env = Environment(
     env_name="data-analysis-env",      # Environment name
     datasource="/data/workspace",      # Data source path
@@ -454,13 +457,13 @@ env = Environment(
     environment_variables={
         "PYTHONPATH": "/app",
         "MODEL_PATH": "/models/bert",
-        "API_KEY": "sk-xxx"
+        "MODEL_AUTH": model_auth_value
     },
     arguments=["--verbose", "--gpu"],  # Startup arguments
     aenv_url="http://localhost:8080",  # AEnvironment service address
     timeout=60.0,                      # Timeout (seconds)
     max_retries=5,                     # Max retry count
-    api_key="your-api-key"            # API key
+    api_key=aenv_auth_value            # API key
 )
 ```
 
@@ -478,10 +481,12 @@ env = Environment(
 Pass environment variables to containers:
 
 ```python
+model_auth_value = load_model_auth_value()
+
 env = Environment(
     env_name="my-env",
     environment_variables={
-        "API_KEY": "secret-key",
+        "MODEL_AUTH": model_auth_value,
         "DEBUG": "true",
         "LOG_LEVEL": "info"
     }
