@@ -146,32 +146,8 @@ func (s *adminMarkerStub) MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun
 	}, nil
 }
 
-func TestMarkInvalidEnvNamesDeletedRequiresAdminKey(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("AENV_ADMIN_API_KEY", "secret")
-
-	storage := &adminMarkerStub{}
-	ctrl := NewEnvController(storage, nil, nil, nil)
-	router := gin.New()
-	router.POST("/admin/env/mark-invalid-names-deleted", ctrl.MarkInvalidEnvNamesDeleted)
-
-	req := httptest.NewRequest(http.MethodPost, "/admin/env/mark-invalid-names-deleted", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Admin-Key", "wrong")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected status %d, got %d; body=%s", http.StatusUnauthorized, rec.Code, rec.Body.String())
-	}
-	if storage.called {
-		t.Fatal("admin operation should not be called with invalid key")
-	}
-}
-
 func TestMarkInvalidEnvNamesDeletedDefaultsToDryRun(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	t.Setenv("AENV_ADMIN_API_KEY", "secret")
 
 	storage := &adminMarkerStub{}
 	ctrl := NewEnvController(storage, nil, nil, nil)
@@ -180,7 +156,6 @@ func TestMarkInvalidEnvNamesDeletedDefaultsToDryRun(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/admin/env/mark-invalid-names-deleted", strings.NewReader(`{"sampleLimit":5}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Admin-Key", "secret")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 

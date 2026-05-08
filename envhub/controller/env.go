@@ -19,12 +19,10 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +31,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"envhub/config"
 	"envhub/models"
 	"envhub/service"
 )
@@ -403,10 +400,6 @@ type markInvalidEnvNamesDeletedRequest struct {
 // MarkInvalidEnvNamesDeleted marks env rows with invalid names as Deleted.
 // POST /admin/env/mark-invalid-names-deleted
 func (ctrl *EnvController) MarkInvalidEnvNamesDeleted(c *gin.Context) {
-	if !validateAdminKey(c) {
-		return
-	}
-
 	deleter, ok := ctrl.storage.(invalidEnvNameDeleter)
 	if !ok {
 		models.JSONErrorWithMessage(c, http.StatusNotImplemented, "storage backend does not support this admin operation")
@@ -434,24 +427,6 @@ func (ctrl *EnvController) MarkInvalidEnvNamesDeleted(c *gin.Context) {
 		return
 	}
 	models.JSONSuccess(c, result)
-}
-
-func validateAdminKey(c *gin.Context) bool {
-	expected := strings.TrimSpace(os.Getenv("AENV_ADMIN_API_KEY"))
-	if expected == "" && config.AppCf != nil {
-		expected = strings.TrimSpace(config.AppCf.AEnvConfig.AdminAPIKey)
-	}
-	if expected == "" {
-		models.JSONErrorWithMessage(c, http.StatusServiceUnavailable, "admin API key is not configured")
-		return false
-	}
-
-	actual := strings.TrimSpace(c.GetHeader("X-Admin-Key"))
-	if actual == "" || subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
-		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "invalid admin key")
-		return false
-	}
-	return true
 }
 
 // GetEnvStatus gets environment status
