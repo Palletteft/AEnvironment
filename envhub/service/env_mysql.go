@@ -22,6 +22,7 @@ import (
 	"envhub/dao"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
@@ -491,39 +492,50 @@ func (s *MySQLEnvStorage) MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun
 		DryRun: dryRun,
 	}
 
-	if err := database.Table("env_environment").Where(condition, args...).Distinct(schema.Name).Count(&result.MatchedNames).Error; err != nil {
-		return nil, fmt.Errorf("failed to count invalid env names: %w", err)
-	}
-	if err := database.Table("env_environment").Where(condition, args...).Count(&result.MatchedRows).Error; err != nil {
-		return nil, fmt.Errorf("failed to count invalid env rows: %w", err)
-	}
-	if err := database.Table("env_environment").
-		Select(fmt.Sprintf("%s AS status, COUNT(*) AS count", schema.Status)).
-		Where(condition, args...).
-		Group(schema.Status).
-		Order(schema.Status).
-		Scan(&result.StatusCounts).Error; err != nil {
-		return nil, fmt.Errorf("failed to count invalid env rows by status: %w", err)
-	}
+	var records []InvalidEnvNameRecord
 	if err := database.Table("env_environment").
 		Select(fmt.Sprintf("id, %s AS name, %s AS version, %s AS status", schema.Name, schema.Version, schema.Status)).
 		Where(condition, args...).
 		Order("id").
-		Limit(sampleLimit).
-		Scan(&result.Samples).Error; err != nil {
-		return nil, fmt.Errorf("failed to load invalid env samples: %w", err)
+		Scan(&records).Error; err != nil {
+		return nil, fmt.Errorf("failed to load invalid env rows: %w", err)
+	}
+
+	nameSet := make(map[string]struct{}, len(records))
+	statusCounts := make(map[string]int64)
+	ids := make([]int64, 0, len(records))
+	for _, record := range records {
+		nameSet[record.Name] = struct{}{}
+		statusCounts[record.Status]++
+		ids = append(ids, record.ID)
+	}
+
+	result.MatchedNames = int64(len(nameSet))
+	result.MatchedRows = int64(len(records))
+
+	statuses := make([]string, 0, len(statusCounts))
+	for status := range statusCounts {
+		statuses = append(statuses, status)
+	}
+	sort.Strings(statuses)
+	result.StatusCounts = make([]EnvStatusCount, 0, len(statuses))
+	for _, status := range statuses {
+		result.StatusCounts = append(result.StatusCounts, EnvStatusCount{
+			Status: status,
+			Count:  statusCounts[status],
+		})
+	}
+
+	if len(records) > sampleLimit {
+		result.Samples = records[:sampleLimit]
+	} else {
+		result.Samples = records
 	}
 
 	if dryRun || result.MatchedRows == 0 {
 		return result, nil
 	}
 
-	var ids []int64
-	if err := database.Table("env_environment").
-		Where(condition, args...).
-		Pluck("id", &ids).Error; err != nil {
-		return nil, fmt.Errorf("failed to load invalid env ids: %w", err)
-	}
 	if len(ids) == 0 {
 		return result, nil
 	}
