@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"envhub/models"
+	envservice "envhub/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -121,5 +122,78 @@ func TestListEnvsPagedHidesDeletedVersions(t *testing.T) {
 	}
 	if len(item.Versions) != 1 || item.Versions[0] != "1.0.0" {
 		t.Fatalf("deleted version should not appear in versions: %v", item.Versions)
+	}
+}
+
+type adminMarkerStub struct {
+	stubEnvStorage
+	called      bool
+	dryRun      bool
+	sampleLimit int
+}
+
+func (s *adminMarkerStub) MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun bool, sampleLimit int) (*envservice.MarkInvalidEnvNamesDeletedResult, error) {
+	s.called = true
+	s.dryRun = dryRun
+	s.sampleLimit = sampleLimit
+	return &envservice.MarkInvalidEnvNamesDeletedResult{
+		DryRun:       dryRun,
+		MatchedNames: 1,
+		MatchedRows:  2,
+		Samples: []envservice.InvalidEnvNameRecord{
+			{ID: 101, Name: "Bad/Name", Version: "1.0.0", Status: "Ready"},
+		},
+	}, nil
+}
+
+func TestMarkInvalidEnvNamesDeletedRequiresAdminKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("AENV_ADMIN_API_KEY", "secret")
+
+	storage := &adminMarkerStub{}
+	ctrl := NewEnvController(storage, nil, nil, nil)
+	router := gin.New()
+	router.POST("/admin/env/mark-invalid-names-deleted", ctrl.MarkInvalidEnvNamesDeleted)
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/env/mark-invalid-names-deleted", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Key", "wrong")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status %d, got %d; body=%s", http.StatusUnauthorized, rec.Code, rec.Body.String())
+	}
+	if storage.called {
+		t.Fatal("admin operation should not be called with invalid key")
+	}
+}
+
+func TestMarkInvalidEnvNamesDeletedDefaultsToDryRun(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("AENV_ADMIN_API_KEY", "secret")
+
+	storage := &adminMarkerStub{}
+	ctrl := NewEnvController(storage, nil, nil, nil)
+	router := gin.New()
+	router.POST("/admin/env/mark-invalid-names-deleted", ctrl.MarkInvalidEnvNamesDeleted)
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/env/mark-invalid-names-deleted", strings.NewReader(`{"sampleLimit":5}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Key", "secret")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d; body=%s", http.StatusOK, rec.Code, rec.Body.String())
+	}
+	if !storage.called {
+		t.Fatal("expected admin operation to be called")
+	}
+	if !storage.dryRun {
+		t.Fatal("expected dryRun to default to true")
+	}
+	if storage.sampleLimit != 5 {
+		t.Fatalf("unexpected sampleLimit: %d", storage.sampleLimit)
 	}
 }

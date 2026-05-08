@@ -34,6 +34,27 @@ type WatchClient interface {
 	Close() error
 }
 
+type EnvStatusCount struct {
+	Status string `json:"status" gorm:"column:status"`
+	Count  int64  `json:"count" gorm:"column:count"`
+}
+
+type InvalidEnvNameRecord struct {
+	ID      int64  `json:"id" gorm:"column:id"`
+	Name    string `json:"name" gorm:"column:name"`
+	Version string `json:"version" gorm:"column:version"`
+	Status  string `json:"status" gorm:"column:status"`
+}
+
+type MarkInvalidEnvNamesDeletedResult struct {
+	DryRun       bool                   `json:"dryRun"`
+	MatchedNames int64                  `json:"matchedNames"`
+	MatchedRows  int64                  `json:"matchedRows"`
+	UpdatedRows  int64                  `json:"updatedRows"`
+	StatusCounts []EnvStatusCount       `json:"statusCounts"`
+	Samples      []InvalidEnvNameRecord `json:"samples"`
+}
+
 // EnvStorage defines storage interface for Env objects
 type EnvStorage interface {
 	Get(ctx context.Context, key string) (*models.Env, int64, error)

@@ -19,10 +19,12 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"envhub/config"
 	"envhub/models"
 	"envhub/service"
 )
@@ -44,6 +47,10 @@ type EnvController struct {
 
 type distinctTagLister interface {
 	ListDistinctTags(ctx context.Context) ([]string, error)
+}
+
+type invalidEnvNameDeleter interface {
+	MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun bool, sampleLimit int) (*service.MarkInvalidEnvNamesDeletedResult, error)
 }
 
 func NewEnvController(storage service.EnvStorage, ossStorage service.OssService, ciTrigger service.CITrigger, toolsTrigger service.ToolsDiscoveryTrigger) *EnvController {
@@ -77,6 +84,9 @@ func (ctrl *EnvController) RegisterEnvRoutes(r *gin.Engine) {
 
 	// Get all distinct tags - 前端：标签筛选
 	r.GET("/env/tags", ctrl.ListEnvTags)
+
+	// Admin backfill endpoint: mark legacy invalid env names as Deleted.
+	r.POST("/admin/env/mark-invalid-names-deleted", ctrl.MarkInvalidEnvNamesDeleted)
 
 	// Create environment
 	r.POST("/env", ctrl.CreateEnv)
@@ -383,6 +393,65 @@ func validateReleasedEnvUpdateKeys(raw map[string]json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+type markInvalidEnvNamesDeletedRequest struct {
+	DryRun      *bool `json:"dryRun"`
+	SampleLimit int   `json:"sampleLimit"`
+}
+
+// MarkInvalidEnvNamesDeleted marks env rows with invalid names as Deleted.
+// POST /admin/env/mark-invalid-names-deleted
+func (ctrl *EnvController) MarkInvalidEnvNamesDeleted(c *gin.Context) {
+	if !validateAdminKey(c) {
+		return
+	}
+
+	deleter, ok := ctrl.storage.(invalidEnvNameDeleter)
+	if !ok {
+		models.JSONErrorWithMessage(c, http.StatusNotImplemented, "storage backend does not support this admin operation")
+		return
+	}
+
+	req := markInvalidEnvNamesDeletedRequest{
+		SampleLimit: 20,
+	}
+	if c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+			models.JSONErrorWithMessage(c, http.StatusBadRequest, "Invalid request format: "+err.Error())
+			return
+		}
+	}
+
+	dryRun := true
+	if req.DryRun != nil {
+		dryRun = *req.DryRun
+	}
+
+	result, err := deleter.MarkInvalidEnvNamesDeleted(c.Request.Context(), dryRun, req.SampleLimit)
+	if err != nil {
+		models.JSONErrorWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	models.JSONSuccess(c, result)
+}
+
+func validateAdminKey(c *gin.Context) bool {
+	expected := strings.TrimSpace(os.Getenv("AENV_ADMIN_API_KEY"))
+	if expected == "" && config.AppCf != nil {
+		expected = strings.TrimSpace(config.AppCf.AEnvConfig.AdminAPIKey)
+	}
+	if expected == "" {
+		models.JSONErrorWithMessage(c, http.StatusServiceUnavailable, "admin API key is not configured")
+		return false
+	}
+
+	actual := strings.TrimSpace(c.GetHeader("X-Admin-Key"))
+	if actual == "" || subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
+		models.JSONErrorWithMessage(c, http.StatusUnauthorized, "invalid admin key")
+		return false
+	}
+	return true
 }
 
 // GetEnvStatus gets environment status

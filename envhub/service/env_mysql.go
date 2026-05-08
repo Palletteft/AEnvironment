@@ -30,6 +30,8 @@ import (
 	"envhub/models"
 )
 
+const invalidEnvNamePattern = `^[a-z0-9]([a-z0-9-]{0,251}[a-z0-9])?$`
+
 // ErrEnvNotFound indicates that the specified Env was not found
 var ErrEnvNotFound = errors.New("env not found")
 
@@ -467,6 +469,76 @@ func (s *MySQLEnvStorage) ListVersionsByName(ctx context.Context, name string) (
 // Watch watches for Env changes (MySQL implementation does not support this yet)
 func (s *MySQLEnvStorage) Watch(ctx context.Context, rv int64, key string, labels map[string]string) (WatchClient, error) {
 	return nil, fmt.Errorf("mysql env storage does not support watch")
+}
+
+// MarkInvalidEnvNamesDeleted finds rows whose names violate the env name rule,
+// then marks those rows as Deleted by DB id.
+func (s *MySQLEnvStorage) MarkInvalidEnvNamesDeleted(ctx context.Context, dryRun bool, sampleLimit int) (*MarkInvalidEnvNamesDeletedResult, error) {
+	if sampleLimit <= 0 {
+		sampleLimit = 20
+	}
+	if sampleLimit > 100 {
+		sampleLimit = 100
+	}
+
+	database := db.Client.GetWriteDB(ctx)
+	schema := currentEnvTableSchema()
+	deletedStatus := models.EnvStatusNameByStatus(models.EnvStatusDeleted)
+	condition := fmt.Sprintf("%s NOT REGEXP ? AND %s <> ?", schema.Name, schema.Status)
+	args := []interface{}{invalidEnvNamePattern, deletedStatus}
+
+	result := &MarkInvalidEnvNamesDeletedResult{
+		DryRun: dryRun,
+	}
+
+	if err := database.Table("env_environment").Where(condition, args...).Distinct(schema.Name).Count(&result.MatchedNames).Error; err != nil {
+		return nil, fmt.Errorf("failed to count invalid env names: %w", err)
+	}
+	if err := database.Table("env_environment").Where(condition, args...).Count(&result.MatchedRows).Error; err != nil {
+		return nil, fmt.Errorf("failed to count invalid env rows: %w", err)
+	}
+	if err := database.Table("env_environment").
+		Select(fmt.Sprintf("%s AS status, COUNT(*) AS count", schema.Status)).
+		Where(condition, args...).
+		Group(schema.Status).
+		Order(schema.Status).
+		Scan(&result.StatusCounts).Error; err != nil {
+		return nil, fmt.Errorf("failed to count invalid env rows by status: %w", err)
+	}
+	if err := database.Table("env_environment").
+		Select(fmt.Sprintf("id, %s AS name, %s AS version, %s AS status", schema.Name, schema.Version, schema.Status)).
+		Where(condition, args...).
+		Order("id").
+		Limit(sampleLimit).
+		Scan(&result.Samples).Error; err != nil {
+		return nil, fmt.Errorf("failed to load invalid env samples: %w", err)
+	}
+
+	if dryRun || result.MatchedRows == 0 {
+		return result, nil
+	}
+
+	var ids []int64
+	if err := database.Table("env_environment").
+		Where(condition, args...).
+		Pluck("id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("failed to load invalid env ids: %w", err)
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	updateResult := database.Table("env_environment").
+		Where("id IN ?", ids).
+		Updates(map[string]interface{}{
+			schema.Status:          deletedStatus,
+			schema.ResourceVersion: gorm.Expr(fmt.Sprintf("%s + 1", schema.ResourceVersion)),
+		})
+	if updateResult.Error != nil {
+		return nil, fmt.Errorf("failed to mark invalid env rows as deleted: %w", updateResult.Error)
+	}
+	result.UpdatedRows = updateResult.RowsAffected
+	return result, nil
 }
 
 // ListDistinctTags returns all distinct non-empty tags using a SQL-level JSON expansion.

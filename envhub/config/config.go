@@ -18,6 +18,7 @@ package config
 
 type AEnvConfig struct {
 	ServiceAPIKey string `json:"service_api_key"`
+	AdminAPIKey   string `json:"admin_api_key"`
 }
 
 type ApplicationConfig struct {
