@@ -13,11 +13,11 @@ import (
 
 func TestNewBuildBotProxyNormalizesTargets(t *testing.T) {
 	proxy := NewBuildBotProxy([]string{
-		"10.161.52.101",
-		"http://10.161.52.102:8089",
-		"10.161.52.101",
+		"10.161.52.102",
+		"http://10.161.52.103:8089",
+		"10.161.52.102",
 	})
-	want := []string{"http://10.161.52.101:8089", "http://10.161.52.102:8089"}
+	want := []string{"http://10.161.52.102:8089", "http://10.161.52.103:8089"}
 	if len(proxy.targets) != len(want) {
 		t.Fatalf("unexpected target count: got %d want %d (%v)", len(proxy.targets), len(want), proxy.targets)
 	}

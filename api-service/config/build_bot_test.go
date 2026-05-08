@@ -2,7 +2,7 @@ package config
 
 import "testing"
 
-func TestBuildBotTargetsUseEmbeddedElevenHostDefaults(t *testing.T) {
+func TestBuildBotTargetsUseEmbeddedTenHostDefaults(t *testing.T) {
 	previous := AppCf.BuildBotConfig
 	AppCf.BuildBotConfig = nil
 	defer func() {
@@ -10,18 +10,18 @@ func TestBuildBotTargetsUseEmbeddedElevenHostDefaults(t *testing.T) {
 	}()
 
 	httpTargets := BuildBotHTTPTargets(0)
-	if len(httpTargets) != 11 {
-		t.Fatalf("default http target count=%d want 11", len(httpTargets))
+	if len(httpTargets) != 10 {
+		t.Fatalf("default http target count=%d want 10", len(httpTargets))
 	}
-	if got := httpTargets[0]; got != "http://10.161.52.101:8089" {
+	if got := httpTargets[0]; got != "http://10.161.52.102:8089" {
 		t.Fatalf("first http target=%q", got)
 	}
 
 	dockerHosts := BuildBotDockerHosts(0)
-	if len(dockerHosts) != 11 {
-		t.Fatalf("default docker host count=%d want 11", len(dockerHosts))
+	if len(dockerHosts) != 10 {
+		t.Fatalf("default docker host count=%d want 10", len(dockerHosts))
 	}
-	if got := dockerHosts[0]; got != "tcp://10.161.52.101:2375" {
+	if got := dockerHosts[0]; got != "tcp://10.161.52.102:2375" {
 		t.Fatalf("first docker host=%q", got)
 	}
 }
