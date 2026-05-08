@@ -160,16 +160,18 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 	if env == nil {
 		return fmt.Errorf("env detail is required")
 	}
-	if env.HasUserSandboxTemplate() {
-		t.appendLog(fmt.Sprintf("  User sandbox_template=%s found; skipping auto template creation.", deployConfigString(env.DeployConfig, "sandbox_template")))
-		return nil
-	}
 	if p.templateManager == nil {
 		return fmt.Errorf("auto sandbox template manager is not configured")
 	}
 
+	templateName := AutoSandboxTemplateName(env.Name, env.Version)
+	if env.HasUserSandboxTemplate() {
+		templateName = deployConfigString(env.DeployConfig, "sandbox_template")
+		t.appendLog(fmt.Sprintf("  User sandbox_template=%s found; ensuring custom template exists.", templateName))
+	}
+
 	spec := AutoSandboxTemplateSpec{
-		Name:     AutoSandboxTemplateName(env.Name, env.Version),
+		Name:     templateName,
 		RefImage: image,
 		CPU:      deployConfigString(env.DeployConfig, "cpu"),
 		Memory:   deployConfigString(env.DeployConfig, "memory"),

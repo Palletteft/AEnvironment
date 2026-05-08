@@ -85,7 +85,7 @@ func TestSignBuiltImageFetchesEnvDetailAndSignsImage(t *testing.T) {
 	}
 }
 
-func TestEnsureAutoSandboxTemplateSkipsUserTemplate(t *testing.T) {
+func TestEnsureAutoSandboxTemplateUsesUserTemplateName(t *testing.T) {
 	t.Parallel()
 
 	manager := &fakeAutoSandboxTemplateManager{}
@@ -100,8 +100,12 @@ func TestEnsureAutoSandboxTemplateSkipsUserTemplate(t *testing.T) {
 	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err != nil {
 		t.Fatalf("ensureAutoSandboxTemplate returned error: %v", err)
 	}
-	if len(manager.specs) != 0 {
-		t.Fatalf("expected no auto template calls, got %v", manager.specs)
+	if len(manager.specs) != 1 {
+		t.Fatalf("expected 1 template call, got %d", len(manager.specs))
+	}
+	spec := manager.specs[0]
+	if spec.Name != "custom-tpl" || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
+		t.Fatalf("unexpected custom template spec: %#v", spec)
 	}
 }
 
