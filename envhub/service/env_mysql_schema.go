@@ -2,6 +2,7 @@ package service
 
 import (
 	"envhub/dao"
+	"envhub/models"
 	"envhub/utils/common"
 	"fmt"
 	"strings"
@@ -106,6 +107,10 @@ func (s envTableSchema) applyNameVersionFilters(query *gorm.DB, labels map[strin
 		query = query.Where(fmt.Sprintf("%s = ?", s.Version), version)
 	}
 	return query
+}
+
+func (s envTableSchema) applyFrontendVisibleFilter(query *gorm.DB) *gorm.DB {
+	return query.Where(fmt.Sprintf("%s <> ?", s.Status), models.EnvStatusNameByStatus(models.EnvStatusDeleted))
 }
 
 func (s envTableSchema) nullableStringValue(value *string) interface{} {

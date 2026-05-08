@@ -39,6 +39,7 @@ type EnvStorage interface {
 	Get(ctx context.Context, key string) (*models.Env, int64, error)
 	Create(ctx context.Context, key string, env *models.Env, labels map[string]string) error
 	Update(ctx context.Context, key string, env *models.Env, resourceVersion int64, labels map[string]string) error
+	// Delete soft-deletes an Env by marking its status as Deleted.
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, labels map[string]string) ([]string, error)
 	// ListAll 返回所有环境的完整数据，用于 ListEnvs 接口一次查询避免 N+1

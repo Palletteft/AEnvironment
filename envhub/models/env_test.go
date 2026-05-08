@@ -36,6 +36,7 @@ func TestEnvStatusByName(t *testing.T) {
 		{"ready", EnvStatusReady},
 		{"released", EnvStatusReleased},
 		{"failed", EnvStatusFailed},
+		{"deleted", EnvStatusDeleted},
 		{"unknown", EnvStatusInit},
 		{"", EnvStatusInit},
 	}
@@ -58,6 +59,9 @@ func TestEnvStatusNameByStatus(t *testing.T) {
 	}
 	if got := EnvStatusNameByStatus(EnvStatusReleased); got != "Released" {
 		t.Errorf("EnvStatusNameByStatus(Released) = %s", got)
+	}
+	if got := EnvStatusNameByStatus(EnvStatusDeleted); got != "Deleted" {
+		t.Errorf("EnvStatusNameByStatus(Deleted) = %s", got)
 	}
 	// 未定义的 status 应回退到 "Init"
 	if got := EnvStatusNameByStatus(EnvStatus(99)); got != "Init" {
@@ -182,7 +186,7 @@ func TestEnv_FromJSON_camelCase(t *testing.T) {
 }
 
 func TestEnvStatusRoundTrip(t *testing.T) {
-	names := []string{"init", "pending", "creating", "created", "testing", "verified", "ready", "released", "failed", "unknown", ""}
+	names := []string{"init", "pending", "creating", "created", "testing", "verified", "ready", "released", "failed", "deleted", "unknown", ""}
 	for _, n := range names {
 		status := EnvStatusByName(n)
 		back := EnvStatusNameByStatus(status)

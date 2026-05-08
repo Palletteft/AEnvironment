@@ -38,6 +38,7 @@ const (
 	EnvStatusReady
 	EnvStatusReleased
 	EnvStatusFailed
+	EnvStatusDeleted
 )
 
 func EnvStatusByName(name string) EnvStatus {
@@ -61,6 +62,8 @@ func EnvStatusByName(name string) EnvStatus {
 		status = EnvStatusReleased
 	case "failed":
 		status = EnvStatusFailed
+	case "deleted":
+		status = EnvStatusDeleted
 	default:
 		status = EnvStatusInit
 	}
@@ -78,6 +81,7 @@ func EnvStatusNameByStatus(status EnvStatus) string {
 		EnvStatusReady:    "Ready",
 		EnvStatusReleased: "Released",
 		EnvStatusFailed:   "Failed",
+		EnvStatusDeleted:  "Deleted",
 	}
 
 	if name, exists := statusNames[status]; exists {

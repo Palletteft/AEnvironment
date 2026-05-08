@@ -244,7 +244,7 @@ func (s *MySQLEnvStorage) Update(ctx context.Context, key string, env *models.En
 	return nil
 }
 
-// Delete deletes Env object
+// Delete soft-deletes Env object by marking its status as Deleted
 func (s *MySQLEnvStorage) Delete(ctx context.Context, key string) error {
 	name, version, err := parseKey(key)
 	if err != nil {
@@ -255,7 +255,10 @@ func (s *MySQLEnvStorage) Delete(ctx context.Context, key string) error {
 	schema := currentEnvTableSchema()
 	result := database.Table("env_environment").
 		Where(fmt.Sprintf("%s = ? AND %s = ?", schema.Name, schema.Version), name, version).
-		Delete(&dao.EnvEnvironment{})
+		Updates(map[string]interface{}{
+			schema.Status:          models.EnvStatusNameByStatus(models.EnvStatusDeleted),
+			schema.ResourceVersion: gorm.Expr(fmt.Sprintf("%s + 1", schema.ResourceVersion)),
+		})
 	if result.Error != nil {
 		return fmt.Errorf("failed to delete env %s: %w", key, result.Error)
 	}
@@ -344,6 +347,7 @@ func (s *MySQLEnvStorage) ListNamesPaginated(ctx context.Context, labels map[str
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment").Distinct()
 	query = schema.applyNameVersionFilters(query, labels)
+	query = schema.applyFrontendVisibleFilter(query)
 	if cursor != "" {
 		query = query.Where(fmt.Sprintf("%s > ?", schema.Name), cursor)
 	}
@@ -389,6 +393,7 @@ func (s *MySQLEnvStorage) SearchNamesPaginated(ctx context.Context, nameKeyword,
 	database := db.Client.GetWriteDB(ctx)
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment").Distinct()
+	query = schema.applyFrontendVisibleFilter(query)
 
 	if nameKeyword != "" {
 		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
@@ -419,6 +424,7 @@ func (s *MySQLEnvStorage) CountDistinctNames(ctx context.Context, labels map[str
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment")
 	query = schema.applyNameVersionFilters(query, labels)
+	query = schema.applyFrontendVisibleFilter(query)
 	var count int64
 	if err := query.Distinct(schema.Name).Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("failed to count distinct names: %w", err)
@@ -431,6 +437,7 @@ func (s *MySQLEnvStorage) CountSearchNames(ctx context.Context, nameKeyword, tag
 	database := db.Client.GetReadDB(ctx)
 	schema := currentEnvTableSchema()
 	query := database.Table("env_environment")
+	query = schema.applyFrontendVisibleFilter(query)
 	if nameKeyword != "" {
 		query = query.Where(fmt.Sprintf("%s LIKE ?", schema.Name), "%"+nameKeyword+"%")
 	}
@@ -478,10 +485,11 @@ JOIN JSON_TABLE(
   )
 ) AS jt
 WHERE jt.tag IS NOT NULL AND jt.tag <> ''
+  AND e.%s <> ?
 ORDER BY jt.tag
-`, schema.Tags)
+`, schema.Tags, schema.Status)
 
-	if err := database.Raw(query).Scan(&tags).Error; err != nil {
+	if err := database.Raw(query, models.EnvStatusNameByStatus(models.EnvStatusDeleted)).Scan(&tags).Error; err != nil {
 		return nil, fmt.Errorf("failed to list distinct tags: %w", err)
 	}
 

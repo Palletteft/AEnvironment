@@ -328,9 +328,12 @@ func (ctrl *EnvController) UpdateEnv(c *gin.Context) {
 	if req.CodeUrl != "" {
 		env.CodeURL = req.CodeUrl
 	}
-	// 已 Released 时忽略 status（api-service 回写 Creating/Ready 等不应覆盖 Released）
-	if req.Status != "" && !wasReleased {
-		env.Status = models.EnvStatusByName(req.Status)
+	// 已 Released 时忽略 api-service 回写的 Creating/Ready 等状态，但允许显式软删除。
+	if req.Status != "" {
+		nextStatus := models.EnvStatusByName(req.Status)
+		if !wasReleased || nextStatus == models.EnvStatusDeleted {
+			env.Status = nextStatus
+		}
 	}
 	if req.Tools != nil {
 		env.Tools = req.Tools
@@ -597,6 +600,9 @@ func (ctrl *EnvController) ListEnvsPaged(c *gin.Context) {
 
 	byName := make(map[string][]*models.Env)
 	for _, env := range envs {
+		if isSoftDeletedEnv(env) {
+			continue
+		}
 		byName[env.Name] = append(byName[env.Name], env)
 	}
 
@@ -652,6 +658,9 @@ func (ctrl *EnvController) SearchEnvs(c *gin.Context) {
 
 	byName := make(map[string][]*models.Env)
 	for _, env := range envs {
+		if isSoftDeletedEnv(env) {
+			continue
+		}
 		byName[env.Name] = append(byName[env.Name], env)
 	}
 
@@ -702,6 +711,10 @@ func (ctrl *EnvController) buildEnvWithVersionsItem(group []*models.Env) *EnvWit
 	}
 }
 
+func isSoftDeletedEnv(env *models.Env) bool {
+	return env != nil && env.Status == models.EnvStatusDeleted
+}
+
 func parsePageSize(c *gin.Context) int {
 	pageSize := defaultPageSize
 	if v := c.Query("pageSize"); v != "" {
@@ -734,6 +747,9 @@ func (ctrl *EnvController) ListEnvTags(c *gin.Context) {
 
 	err := ctrl.storage.ListAllChunked(c.Request.Context(), nil, 1000, func(envs []*models.Env) error {
 		for _, env := range envs {
+			if isSoftDeletedEnv(env) {
+				continue
+			}
 			for _, tag := range env.Tags {
 				tag = strings.TrimSpace(tag)
 				if tag == "" {
