@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -54,10 +56,11 @@ func (s *CosignImageSigner) SignImage(ctx context.Context, t *Task, image string
 }
 
 type AutoSandboxTemplateSpec struct {
-	Name     string
-	RefImage string
-	CPU      string
-	Memory   string
+	Name                  string
+	RefImage              string
+	CPU                   string
+	Memory                string
+	ReuseExistingTemplate bool
 }
 
 type AutoSandboxTemplateManager interface {
@@ -108,8 +111,8 @@ func (e *buildEnvDetail) HasUserSandboxTemplate() bool {
 	return deployConfigString(e.DeployConfig, "sandbox_template") != ""
 }
 
-func (p *Pool) signBuiltImage(ctx context.Context, t *Task) (*buildEnvDetail, string, error) {
-	env, image, err := p.fetchBuiltImage(ctx, t.EnvName, t.Version)
+func (p *Pool) signBuiltImage(ctx context.Context, t *Task, workDir string) (*buildEnvDetail, string, error) {
+	env, image, err := p.fetchBuiltImage(ctx, t.EnvName, t.Version, workDir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -126,7 +129,13 @@ func (p *Pool) signBuiltImage(ctx context.Context, t *Task) (*buildEnvDetail, st
 	return env, image, nil
 }
 
-func (p *Pool) fetchBuiltImage(ctx context.Context, envName, version string) (*buildEnvDetail, string, error) {
+func (p *Pool) fetchBuiltImage(ctx context.Context, envName, version, workDir string) (*buildEnvDetail, string, error) {
+	if env, err := loadBuildEnvDetailFromConfig(workDir, envName, version); err == nil {
+		if image := env.GetImage(); image != "" {
+			return env, image, nil
+		}
+	}
+
 	const (
 		maxAttempts = 6
 		pollDelay   = 5 * time.Second
@@ -164,17 +173,22 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 		return fmt.Errorf("auto sandbox template manager is not configured")
 	}
 
-	templateName := AutoSandboxTemplateName(env.Name, env.Version)
+	templateName := ""
+	reuseExisting := false
 	if env.HasUserSandboxTemplate() {
 		templateName = deployConfigString(env.DeployConfig, "sandbox_template")
-		t.appendLog(fmt.Sprintf("  User sandbox_template=%s found; ensuring custom template exists.", templateName))
+		t.appendLog(fmt.Sprintf("  User sandbox_template=%s found; ensuring it exists.", templateName))
+		reuseExisting = true
+	} else {
+		templateName = AutoSandboxTemplateName(env.Name, env.Version)
 	}
 
 	spec := AutoSandboxTemplateSpec{
-		Name:     templateName,
-		RefImage: image,
-		CPU:      deployConfigString(env.DeployConfig, "cpu"),
-		Memory:   deployConfigString(env.DeployConfig, "memory"),
+		Name:                  templateName,
+		RefImage:              image,
+		CPU:                   deployConfigString(env.DeployConfig, "cpu"),
+		Memory:                deployConfigString(env.DeployConfig, "memory"),
+		ReuseExistingTemplate: reuseExisting,
 	}
 	if strings.TrimSpace(spec.CPU) == "" {
 		return fmt.Errorf("deploy_config.cpu is required for auto sandbox template")
@@ -239,6 +253,30 @@ func (p *Pool) fetchEnvDetail(ctx context.Context, name, version string) (*build
 		parsed.Data.Version = version
 	}
 	return &parsed.Data, nil
+}
+
+func loadBuildEnvDetailFromConfig(workDir, envName, version string) (*buildEnvDetail, error) {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		return nil, fmt.Errorf("work dir is required")
+	}
+
+	data, err := os.ReadFile(filepath.Join(workDir, "config.json"))
+	if err != nil {
+		return nil, err
+	}
+
+	var env buildEnvDetail
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, err
+	}
+	if env.Name == "" {
+		env.Name = envName
+	}
+	if env.Version == "" {
+		env.Version = version
+	}
+	return &env, nil
 }
 
 func deployConfigString(config map[string]interface{}, key string) string {

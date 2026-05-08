@@ -81,6 +81,11 @@ func (m *SDKSandboxTemplateManager) EnsureAutoSandboxTemplate(ctx context.Contex
 			if err != nil {
 				return err
 			}
+		} else if templateStatusIs(info, "deleted") {
+			return fmt.Errorf("sandbox template %q is deleted", spec.Name)
+		} else if spec.ReuseExistingTemplate {
+			t.appendLog("  Existing user sandbox_template found; reusing it.")
+			return nil
 		} else if strings.TrimSpace(info.RefImage) != "" && strings.TrimSpace(info.RefImage) != spec.RefImage {
 			return fmt.Errorf("sandbox template %q already exists with a different image: existing=%s new=%s", spec.Name, info.RefImage, spec.RefImage)
 		} else {

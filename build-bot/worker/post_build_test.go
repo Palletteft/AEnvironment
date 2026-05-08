@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -73,7 +75,7 @@ func TestSignBuiltImageFetchesEnvDetailAndSignsImage(t *testing.T) {
 
 	pool := NewPool(1, t.TempDir(), t.TempDir(), server.URL, "", 0, WithImageSigner(signer))
 	task := &Task{EnvName: "demo", Version: "1.0.0"}
-	env, image, err := pool.signBuiltImage(context.Background(), task)
+	env, image, err := pool.signBuiltImage(context.Background(), task, t.TempDir())
 	if err != nil {
 		t.Fatalf("signBuiltImage returned error: %v", err)
 	}
@@ -85,7 +87,38 @@ func TestSignBuiltImageFetchesEnvDetailAndSignsImage(t *testing.T) {
 	}
 }
 
-func TestEnsureAutoSandboxTemplateUsesUserTemplateName(t *testing.T) {
+func TestSignBuiltImageUsesLocalConfigWhenEnvHubMissing(t *testing.T) {
+	t.Parallel()
+
+	signer := &fakeImageSigner{}
+	workDir := t.TempDir()
+	writeConfig(t, workDir, map[string]interface{}{
+		"name":    "local-demo",
+		"version": "1.0.0",
+		"artifacts": []map[string]interface{}{
+			{"type": "image", "content": "harbor.example.com/local-demo:1.0.0"},
+		},
+		"deployConfig": map[string]interface{}{
+			"cpu":    "1",
+			"memory": "1Gi",
+		},
+	})
+
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "http://127.0.0.1:1", "", 0, WithImageSigner(signer))
+	task := &Task{EnvName: "local-demo", Version: "1.0.0"}
+	env, image, err := pool.signBuiltImage(context.Background(), task, workDir)
+	if err != nil {
+		t.Fatalf("signBuiltImage returned error: %v", err)
+	}
+	if image != "harbor.example.com/local-demo:1.0.0" || env.GetImage() != image {
+		t.Fatalf("unexpected image: env=%q image=%q", env.GetImage(), image)
+	}
+	if len(signer.images) != 1 || signer.images[0] != image {
+		t.Fatalf("expected signer to receive %q, got %v", image, signer.images)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateMarksUserTemplateReusable(t *testing.T) {
 	t.Parallel()
 
 	manager := &fakeAutoSandboxTemplateManager{}
@@ -106,6 +139,9 @@ func TestEnsureAutoSandboxTemplateUsesUserTemplateName(t *testing.T) {
 	spec := manager.specs[0]
 	if spec.Name != "custom-tpl" || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
 		t.Fatalf("unexpected custom template spec: %#v", spec)
+	}
+	if !spec.ReuseExistingTemplate {
+		t.Fatalf("expected user template spec to allow reusing an existing template")
 	}
 }
 
@@ -147,5 +183,16 @@ func TestEnsureAutoSandboxTemplateRequiresCPUAndMemory(t *testing.T) {
 
 	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err == nil {
 		t.Fatalf("expected memory validation error")
+	}
+}
+
+func writeConfig(t *testing.T, dir string, data map[string]interface{}) {
+	t.Helper()
+	body, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), body, 0644); err != nil {
+		t.Fatal(err)
 	}
 }

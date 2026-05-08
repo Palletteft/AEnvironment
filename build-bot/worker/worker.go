@@ -392,7 +392,8 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.appendLog("")
 	t.appendLog(fmt.Sprintf("─── Step 2/%d: aenv build --push ───", totalSteps))
 	p.persistTask(t)
-	if err := runAenvBuild(ctx, t, absDir); err != nil {
+	buildWorkDir, err := runAenvBuild(ctx, t, absDir)
+	if err != nil {
 		if ctx.Err() != nil {
 			p.failTask(t, fmt.Sprintf("build %s: %v", ctx.Err(), err))
 		} else {
@@ -404,7 +405,7 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	if t.PrepareSandboxTemplate {
 		t.appendLog("")
 		t.appendLog("─── Step 3/4: Sign built image ───")
-		env, image, err := p.signBuiltImage(ctx, t)
+		env, image, err := p.signBuiltImage(ctx, t, buildWorkDir)
 		if err != nil {
 			p.failTask(t, fmt.Sprintf("image signing failed: %v", err))
 			return
@@ -701,10 +702,10 @@ func downloadHTTP(ctx context.Context, t *Task, rawURL, destDir string) error {
 
 // ---- aenv build ----
 
-func runAenvBuild(ctx context.Context, t *Task, buildDir string) error {
+func runAenvBuild(ctx context.Context, t *Task, buildDir string) (string, error) {
 	entries, err := os.ReadDir(buildDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	workDir := buildDir
 	if len(entries) == 1 && entries[0].IsDir() {
@@ -715,7 +716,7 @@ func runAenvBuild(ctx context.Context, t *Task, buildDir string) error {
 	t.appendLog(fmt.Sprintf("  Running: aenv build --push --remove-after-push --type local -w %s", workDir))
 	cmd := exec.CommandContext(ctx, "aenv", "build", "--push", "--remove-after-push", "--type", "local", "-w", workDir)
 	cmd.Dir = workDir
-	return streamCommand(t, cmd)
+	return workDir, streamCommand(t, cmd)
 }
 
 func streamCommand(t *Task, cmd *exec.Cmd) error {
