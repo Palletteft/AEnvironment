@@ -2,8 +2,8 @@ cloud.google.com/go v0.26.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMT
 cloud.google.com/go v0.34.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
 connectrpc.com/connect v1.18.1 h1:PAg7CjSAGvscaf6YZKUefjoih5Z/qYkyaTrBW8xvYPw=
 connectrpc.com/connect v1.18.1/go.mod h1:0292hj1rnx8oFrStN7cB4jjVBeqs+Yx5yDIC2prWDO8=
-git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.6.0 h1:eVL6gBig+E6FWm/Y3SIHB8ONJkYzzm9+GklYUq35WgM=
-git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.6.0/go.mod h1:cFlAVABcBsRaoH9daiDLnKyeH5L60QqpTrbVgB1SSto=
+git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.9.1 h1:RO/x2r8jYOb7vPSd6IfJ23rPZRXvMSka2jQAxXdxLDc=
+git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go v0.9.1/go.mod h1:cFlAVABcBsRaoH9daiDLnKyeH5L60QqpTrbVgB1SSto=
 git.garena.com/shopee/common/http v0.13.3 h1:WelvEp0XDl2E5WghX375uejSbjr33+nGTFclUiZBzpg=
 git.garena.com/shopee/common/http v0.13.3/go.mod h1:Y+qHs5rOL610eG5+48QM9Eos32QjTCkNgntdlDy6SAQ=
 git.garena.com/shopee/common/observability_config v0.2.1 h1:yqQKk6hwo34S1lhta+p3LXpKVIlzWNzq7/0bZyIXAc8=

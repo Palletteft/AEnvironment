@@ -25,6 +25,8 @@ const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
 type sandboxTemplateLifecycleManager interface {
 	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
 	EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error)
+	EnsureTemplateActiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error)
+	EnsureTemplateInactiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error)
 }
 
 type resolvedSandboxTemplate struct {
@@ -246,6 +248,12 @@ func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstan
 }
 
 func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
+	ctx := context.Background()
+	deletedInfo, err := s.Store.Get(ctx, id)
+	if err != nil {
+		log.Warnf("failed to get sandbox metadata before delete: %v", err)
+	}
+
 	s.mu.Lock()
 	sb, hasSb := s.sandboxes[id]
 	if hasSb {
@@ -254,7 +262,7 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 	s.mu.Unlock()
 
 	s.Registry.Unregister(id)
-	if err := s.Store.Delete(context.Background(), id); err != nil {
+	if err := s.Store.Delete(ctx, id); err != nil {
 		log.Warnf("failed to delete sandbox metadata from store: %v", err)
 	}
 
@@ -270,8 +278,41 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 		}
 	}
 
+	s.deactivateTemplateAfterDelete(ctx, id, deletedInfo)
 	log.Infof("sandbox deleted: id=%s", id)
 	return nil
+}
+
+func (s *SandboxEnvInstanceService) deactivateTemplateAfterDelete(ctx context.Context, deletedID string, deletedInfo *SandboxInstanceInfo) {
+	if s.templateManager == nil || deletedInfo == nil {
+		return
+	}
+
+	template := strings.TrimSpace(deletedInfo.Template)
+	if isDefaultSandboxTemplate(template) {
+		return
+	}
+
+	items, err := s.Store.List(ctx, "")
+	if err != nil {
+		log.Warnf("failed to list sandbox metadata before deactivating template %s: %v", template, err)
+		return
+	}
+	for id, info := range items {
+		if id == deletedID || info == nil {
+			continue
+		}
+		if strings.TrimSpace(info.Template) == template {
+			log.Infof("skip deactivating sandbox template %s; still used by sandbox %s", template, id)
+			return
+		}
+	}
+
+	if _, err := s.templateManager.EnsureTemplateInactiveNoWait(template); err != nil {
+		log.Warnf("failed to deactivate sandbox template %s after sandbox %s delete: %v", template, deletedID, err)
+		return
+	}
+	log.Infof("sandbox template deactivated after last sandbox delete: template=%s sandbox=%s", template, deletedID)
 }
 
 func (s *SandboxEnvInstanceService) ListEnvInstances(envName string) ([]*models.EnvInstance, error) {
@@ -351,6 +392,15 @@ func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
 	return "base"
 }
 
+func isDefaultSandboxTemplate(template string) bool {
+	switch strings.ToLower(strings.TrimSpace(template)) {
+	case "", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context, env *backend.Env) (resolvedSandboxTemplate, error) {
 	template := s.resolveTemplate(env)
 	resolved := resolvedSandboxTemplate{Name: template}
@@ -359,7 +409,7 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 		if s.templateManager == nil {
 			return resolved, nil
 		}
-		if _, err := s.templateManager.EnsureTemplateActive(ctx, template); err != nil {
+		if _, err := s.templateManager.EnsureTemplateActiveNoWait(template); err != nil {
 			return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate sandbox template %q: %w", template, err)
 		}
 		return resolved, nil
@@ -386,7 +436,7 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 		return resolved, nil
 	}
 
-	if _, err := s.templateManager.EnsureTemplateActive(ctx, autoTemplate); err != nil {
+	if _, err := s.templateManager.EnsureTemplateActiveNoWait(autoTemplate); err != nil {
 		return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate auto sandbox template %q: %w", autoTemplate, err)
 	}
 	return resolvedSandboxTemplate{Name: autoTemplate, UsesAuto: true}, nil

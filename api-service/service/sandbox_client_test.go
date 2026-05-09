@@ -17,11 +17,15 @@ func newTestSandboxService() *SandboxEnvInstanceService {
 }
 
 type fakeSandboxTemplateLifecycleManager struct {
-	templates   map[string]*sandboxtemplate.TemplateInfo
-	getCalls    []string
-	activeCalls []string
-	getErr      error
-	activeErr   error
+	templates     map[string]*sandboxtemplate.TemplateInfo
+	getCalls      []string
+	activeCalls   []string
+	noWaitCalls   []string
+	inactiveCalls []string
+	getErr        error
+	activeErr     error
+	noWaitErr     error
+	inactiveErr   error
 }
 
 func (f *fakeSandboxTemplateLifecycleManager) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {
@@ -47,6 +51,33 @@ func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActive(_ context.Con
 		return nil, fmt.Errorf("template %q not found", name)
 	}
 	cloned := *info
+	return &cloned, nil
+}
+
+func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error) {
+	f.noWaitCalls = append(f.noWaitCalls, name)
+	if f.noWaitErr != nil {
+		return nil, f.noWaitErr
+	}
+	info, ok := f.templates[name]
+	if !ok {
+		return nil, fmt.Errorf("template %q not found", name)
+	}
+	cloned := *info
+	return &cloned, nil
+}
+
+func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateInactiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error) {
+	f.inactiveCalls = append(f.inactiveCalls, name)
+	if f.inactiveErr != nil {
+		return nil, f.inactiveErr
+	}
+	info, ok := f.templates[name]
+	if !ok {
+		return nil, fmt.Errorf("template %q not found", name)
+	}
+	cloned := *info
+	cloned.Status = sandboxtemplate.TemplateStatusDeactivated
 	return &cloned, nil
 }
 
@@ -111,8 +142,11 @@ func TestResolveTemplateForCreate_ActivatesExplicitTemplate(t *testing.T) {
 	if len(manager.getCalls) != 0 {
 		t.Fatalf("expected explicit template activation without auto template inspection, got get=%v", manager.getCalls)
 	}
-	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != "custom-tpl" {
-		t.Fatalf("expected activation for explicit template, got %v", manager.activeCalls)
+	if len(manager.activeCalls) != 0 {
+		t.Fatalf("expected explicit template activation to skip warm-ready wait, got wait calls %v", manager.activeCalls)
+	}
+	if len(manager.noWaitCalls) != 1 || manager.noWaitCalls[0] != "custom-tpl" {
+		t.Fatalf("expected no-wait activation for explicit template, got %v", manager.noWaitCalls)
 	}
 }
 
@@ -144,8 +178,11 @@ func TestResolveTemplateForCreate_UsesAutoTemplateWhenAvailable(t *testing.T) {
 	if resolved.Name != autoName || !resolved.UsesAuto {
 		t.Fatalf("expected auto template %q, got %#v", autoName, resolved)
 	}
-	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != autoName {
-		t.Fatalf("expected activation for %q, got %v", autoName, manager.activeCalls)
+	if len(manager.activeCalls) != 0 {
+		t.Fatalf("expected auto template activation to skip warm-ready wait, got wait calls %v", manager.activeCalls)
+	}
+	if len(manager.noWaitCalls) != 1 || manager.noWaitCalls[0] != autoName {
+		t.Fatalf("expected no-wait activation for auto template %q, got %v", autoName, manager.noWaitCalls)
 	}
 }
 
@@ -607,5 +644,65 @@ func TestListEnvInstances_UsesStoredTTL(t *testing.T) {
 	}
 	if instances[0].TTL != "60m" {
 		t.Fatalf("expected TTL 60m, got %q", instances[0].TTL)
+	}
+}
+
+func TestDeactivateTemplateAfterDelete_DeactivatesLastCustomTemplateInstance(t *testing.T) {
+	store := NewMemorySandboxStore()
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{
+			"custom-tpl": {TemplateName: "custom-tpl"},
+		},
+	}
+	svc := newTestSandboxService()
+	svc.Store = store
+	svc.templateManager = manager
+
+	deleted := &SandboxInstanceInfo{Template: "custom-tpl"}
+	svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", deleted)
+
+	if len(manager.inactiveCalls) != 1 || manager.inactiveCalls[0] != "custom-tpl" {
+		t.Fatalf("expected custom template to be deactivated after last instance delete, got %v", manager.inactiveCalls)
+	}
+}
+
+func TestDeactivateTemplateAfterDelete_SkipsDefaultTemplates(t *testing.T) {
+	defaultTemplates := []string{"", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway"}
+	for _, template := range defaultTemplates {
+		t.Run(template, func(t *testing.T) {
+			manager := &fakeSandboxTemplateLifecycleManager{templates: map[string]*sandboxtemplate.TemplateInfo{}}
+			svc := newTestSandboxService()
+			svc.templateManager = manager
+
+			svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: template})
+
+			if len(manager.inactiveCalls) != 0 {
+				t.Fatalf("expected default template %q not to be deactivated, got %v", template, manager.inactiveCalls)
+			}
+		})
+	}
+}
+
+func TestDeactivateTemplateAfterDelete_SkipsWhenTemplateStillInUse(t *testing.T) {
+	store := NewMemorySandboxStore()
+	if err := store.Save(context.Background(), "sb-2", &SandboxInstanceInfo{
+		EnvName:  "demo",
+		Template: "custom-tpl",
+	}, time.Hour); err != nil {
+		t.Fatalf("store save failed: %v", err)
+	}
+	manager := &fakeSandboxTemplateLifecycleManager{
+		templates: map[string]*sandboxtemplate.TemplateInfo{
+			"custom-tpl": {TemplateName: "custom-tpl"},
+		},
+	}
+	svc := newTestSandboxService()
+	svc.Store = store
+	svc.templateManager = manager
+
+	svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: "custom-tpl"})
+
+	if len(manager.inactiveCalls) != 0 {
+		t.Fatalf("expected shared custom template not to be deactivated, got %v", manager.inactiveCalls)
 	}
 }
