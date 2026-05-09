@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -64,12 +65,24 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "env_name, version, uss_url are required"})
 		return
 	}
-	task := s.pool.Submit(req.EnvName, req.Version, req.USSUrl, worker.SubmitOptions{
+	task, created, err := s.pool.Submit(req.EnvName, req.Version, req.USSUrl, worker.SubmitOptions{
 		PrepareSandboxTemplate: req.PrepareSandboxTemplate,
 	})
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, worker.ErrDiskHardLimit) {
+			code = http.StatusInsufficientStorage
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
+		return
+	}
+	message := "build task queued"
+	if !created {
+		message = "build task already pending or running"
+	}
 	writeJSON(w, http.StatusAccepted, TriggerResponse{
 		TaskID:  task.ID,
-		Message: "build task queued",
+		Message: message,
 	})
 }
 

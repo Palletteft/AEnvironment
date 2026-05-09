@@ -50,3 +50,25 @@ func TestTriggerCanEnableSandboxTemplatePreparation(t *testing.T) {
 		t.Fatalf("expected sandbox template preparation to be enabled")
 	}
 }
+
+func TestTriggerReturnsInsufficientStorageOnDiskHardLimit(t *testing.T) {
+	config := worker.DefaultGCConfig()
+	config.DiskHardPercent = 90
+	pool := worker.NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config)
+	pool.SetDiskUsageFuncForTest(func(string) (worker.DiskUsage, error) {
+		return worker.DiskUsage{UsedPercent: 91}, nil
+	})
+	server := NewServer(pool, 0)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/trigger", strings.NewReader(`{"env_name":"demo","version":"1.0.0","uss_url":"uss://demo"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	server.mux.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusInsufficientStorage {
+		t.Fatalf("trigger status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), worker.ErrDiskHardLimit.Error()) {
+		t.Fatalf("response should mention hard limit, body=%s", resp.Body.String())
+	}
+}

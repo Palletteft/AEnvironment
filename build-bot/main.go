@@ -25,6 +25,12 @@ func main() {
 	sandboxAPIURL := flag.String("sandbox-api-url", os.Getenv("SANDBOX_API_URL"), "Agent Sandbox API URL for auto template creation")
 	cosignCommand := flag.String("cosign-command", worker.DefaultCosignCommand, "Command used to sign built Docker images")
 	cosignKey := flag.String("cosign-key", worker.DefaultCosignKey, "KMS key used by cosign when signing built Docker images")
+	diskSoftPercent := flag.Int("disk-soft-percent", worker.DefaultGCConfig().DiskSoftPercent, "Disk usage percent that pauses starting queued builds")
+	diskHardPercent := flag.Int("disk-hard-percent", worker.DefaultGCConfig().DiskHardPercent, "Disk usage percent that rejects new build triggers")
+	diskResumePercent := flag.Int("disk-resume-percent", worker.DefaultGCConfig().DiskResumePercent, "Disk usage percent below which queued builds can resume")
+	gcInterval := flag.Duration("gc-interval", worker.DefaultGCConfig().GCInterval, "Interval for central Docker GC checks")
+	gcIdleFor := flag.Duration("gc-idle-for", worker.DefaultGCConfig().GCIdleFor, "Minimum idle time before non-emergency Docker GC")
+	gcTargetPercent := flag.Int("gc-target-percent", worker.DefaultGCConfig().GCTargetPercent, "Target disk usage percent used to calculate Docker builder cache keep-storage")
 	flag.Parse()
 
 	if err := os.MkdirAll(*workDir, 0755); err != nil {
@@ -40,7 +46,15 @@ func main() {
 		log.Printf("warn: sandbox API key not configured; auto template creation will fail for envs without deploy_config.sandbox_template")
 	}
 
-	pool := worker.NewPool(*workers, *workDir, *storeDir, *envhubBase, *pipelineAPIKey, *taskTimeout, options...)
+	gcConfig := worker.DefaultGCConfig()
+	gcConfig.DiskSoftPercent = *diskSoftPercent
+	gcConfig.DiskHardPercent = *diskHardPercent
+	gcConfig.DiskResumePercent = *diskResumePercent
+	gcConfig.GCInterval = *gcInterval
+	gcConfig.GCIdleFor = *gcIdleFor
+	gcConfig.GCTargetPercent = *gcTargetPercent
+
+	pool := worker.NewPoolWithGCConfig(*workers, *workDir, *storeDir, *envhubBase, *pipelineAPIKey, *taskTimeout, gcConfig, options...)
 	pool.Start()
 
 	server := api.NewServer(pool, *port)

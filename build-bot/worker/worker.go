@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +29,37 @@ const (
 	StatusSuccess TaskStatus = "success"
 	StatusFailed  TaskStatus = "failed"
 )
+
+var ErrDiskHardLimit = errors.New("build-bot disk usage exceeds hard limit")
+
+type DiskUsage struct {
+	Path        string
+	UsedPercent int
+	FreeBytes   uint64
+	TotalBytes  uint64
+}
+
+type GCConfig struct {
+	DiskSoftPercent   int
+	DiskHardPercent   int
+	DiskResumePercent int
+	GCInterval        time.Duration
+	GCIdleFor         time.Duration
+	GCTargetPercent   int
+	DiskCheckInterval time.Duration
+}
+
+func DefaultGCConfig() GCConfig {
+	return GCConfig{
+		DiskSoftPercent:   80,
+		DiskHardPercent:   90,
+		DiskResumePercent: 70,
+		GCInterval:        5 * time.Minute,
+		GCIdleFor:         time.Minute,
+		GCTargetPercent:   70,
+		DiskCheckInterval: 5 * time.Second,
+	}
+}
 
 type Task struct {
 	ID                     string       `json:"id"`
@@ -88,6 +121,12 @@ type Pool struct {
 	cancelFuncs     map[string]context.CancelFunc
 	cancelMu        sync.Mutex
 	gcMu            sync.Mutex
+	gcConfig        GCConfig
+	diskUsage       func(string) (DiskUsage, error)
+	dockerPrune     func(context.Context, uint64) (string, error)
+	activeBuilds    int
+	lastBuildAt     time.Time
+	activeMu        sync.Mutex
 	stopCh          chan struct{}
 	wg              sync.WaitGroup
 }
@@ -111,6 +150,11 @@ func WithAutoSandboxTemplateManager(manager AutoSandboxTemplateManager) PoolOpti
 }
 
 func NewPool(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, taskTimeout time.Duration, opts ...PoolOption) *Pool {
+	return NewPoolWithGCConfig(workers, workDir, storeDir, envhubBase, pipelineAPIKey, taskTimeout, DefaultGCConfig(), opts...)
+}
+
+func NewPoolWithGCConfig(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, taskTimeout time.Duration, gcConfig GCConfig, opts ...PoolOption) *Pool {
+	normalizeGCConfig(&gcConfig)
 	p := &Pool{
 		workers:        workers,
 		workDir:        workDir,
@@ -121,12 +165,44 @@ func NewPool(workers int, workDir, storeDir, envhubBase, pipelineAPIKey string, 
 		queue:          make(chan *Task, 200),
 		tasks:          make(map[string]*Task),
 		cancelFuncs:    make(map[string]context.CancelFunc),
+		gcConfig:       gcConfig,
+		diskUsage:      defaultDiskUsage,
+		dockerPrune:    defaultDockerPrune,
 		stopCh:         make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(p)
 	}
 	return p
+}
+
+func normalizeGCConfig(config *GCConfig) {
+	defaults := DefaultGCConfig()
+	if config.DiskSoftPercent <= 0 {
+		config.DiskSoftPercent = defaults.DiskSoftPercent
+	}
+	if config.DiskHardPercent <= 0 {
+		config.DiskHardPercent = defaults.DiskHardPercent
+	}
+	if config.DiskResumePercent <= 0 {
+		config.DiskResumePercent = defaults.DiskResumePercent
+	}
+	if config.GCInterval <= 0 {
+		config.GCInterval = defaults.GCInterval
+	}
+	if config.GCIdleFor <= 0 {
+		config.GCIdleFor = defaults.GCIdleFor
+	}
+	if config.GCTargetPercent <= 0 {
+		config.GCTargetPercent = defaults.GCTargetPercent
+	}
+	if config.DiskCheckInterval <= 0 {
+		config.DiskCheckInterval = defaults.DiskCheckInterval
+	}
+}
+
+func (p *Pool) SetDiskUsageFuncForTest(fn func(string) (DiskUsage, error)) {
+	p.diskUsage = fn
 }
 
 // CancelTask cancels a running task by its ID. Returns true if the task was found and cancelled.
@@ -145,9 +221,8 @@ func (p *Pool) Start() {
 	if err := os.MkdirAll(p.storeDir, 0755); err != nil {
 		log.Printf("warn: cannot create store dir: %v", err)
 	}
-	if err := p.runDockerSystemPrune(nil); err != nil {
-		log.Printf("warn: startup docker prune failed: %v", err)
-	}
+	p.wg.Add(1)
+	go p.runGCManager()
 
 	// Start workers first so the queue has consumers before we re-enqueue.
 	for i := 0; i < p.workers; i++ {
@@ -163,11 +238,15 @@ func (p *Pool) Stop() {
 	p.wg.Wait()
 }
 
-func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) *Task {
+func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) (*Task, bool, error) {
 	var options SubmitOptions
 	if len(opts) > 0 {
 		options = opts[0]
 	}
+	if err := p.checkDiskHardLimit(); err != nil {
+		return nil, false, err
+	}
+
 	t := &Task{
 		ID:                     uuid.New().String(),
 		EnvName:                envName,
@@ -183,7 +262,7 @@ func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) *T
 	p.mu.Unlock()
 	p.persistTask(t)
 	go func() { p.queue <- t }()
-	return t
+	return t, true, nil
 }
 
 func (p *Pool) GetTask(id string) (*Task, bool) {
@@ -317,6 +396,11 @@ func (p *Pool) runWorker(id int) {
 }
 
 func (p *Pool) processTask(workerID int, t *Task) {
+	if err := p.waitForDiskCapacity(t); err != nil {
+		p.failTask(t, fmt.Sprintf("disk capacity check failed: %v", err))
+		return
+	}
+
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if p.taskTimeout > 0 {
@@ -339,6 +423,8 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.Status = StatusRunning
 	t.StartedAt = &now
 	t.mu.Unlock()
+	p.markBuildActive(1)
+	defer p.markBuildActive(-1)
 	p.persistTask(t)
 
 	timeoutDesc := "no timeout"
@@ -353,6 +439,9 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	if t.PrepareSandboxTemplate {
 		t.appendLog("  sandbox template preparation: enabled")
 	}
+	if usage, err := p.currentDiskUsage(); err == nil {
+		t.appendLog(fmt.Sprintf("  disk: path=%s used=%d%% free=%s total=%s", usage.Path, usage.UsedPercent, formatBytes(usage.FreeBytes), formatBytes(usage.TotalBytes)))
+	}
 
 	buildDir := filepath.Join(p.workDir, t.ID)
 	absDir, err := filepath.Abs(buildDir)
@@ -366,7 +455,6 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.appendLog(fmt.Sprintf("  build dir: %s", absDir))
 	defer func() {
 		p.cleanupBuildDir(t, absDir)
-		p.cleanupDockerArtifacts(t)
 		p.persistTask(t)
 	}()
 
@@ -430,6 +518,18 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	p.persistTask(t)
 }
 
+func (p *Pool) markBuildActive(delta int) {
+	p.activeMu.Lock()
+	defer p.activeMu.Unlock()
+	p.activeBuilds += delta
+	if p.activeBuilds < 0 {
+		p.activeBuilds = 0
+	}
+	if delta < 0 {
+		p.lastBuildAt = time.Now()
+	}
+}
+
 func (p *Pool) failTask(t *Task, msg string) {
 	fin := time.Now()
 	t.mu.Lock()
@@ -488,40 +588,171 @@ func (p *Pool) cleanupBuildDir(t *Task, absDir string) {
 	t.appendLog(fmt.Sprintf("  Workspace cleaned: %s", absDir))
 }
 
-func (p *Pool) cleanupDockerArtifacts(t *Task) {
-	if t != nil {
-		t.appendLog("")
-		t.appendLog("─── Maintenance: docker system prune ───")
+func (p *Pool) checkDiskHardLimit() error {
+	usage, err := p.currentDiskUsage()
+	if err != nil {
+		return nil
 	}
-	if err := p.runDockerSystemPrune(t); err != nil && t != nil {
-		t.appendLog(fmt.Sprintf("  [warn] docker system prune failed: %v", err))
+	if usage.UsedPercent >= p.gcConfig.DiskHardPercent {
+		return fmt.Errorf("%w: path=%s used=%d%% hard=%d%%", ErrDiskHardLimit, usage.Path, usage.UsedPercent, p.gcConfig.DiskHardPercent)
+	}
+	return nil
+}
+
+func (p *Pool) waitForDiskCapacity(t *Task) error {
+	logged := false
+	for {
+		usage, err := p.currentDiskUsage()
+		if err != nil {
+			if t != nil {
+				t.appendLog(fmt.Sprintf("  [warn] disk usage check failed: %v", err))
+			}
+			return nil
+		}
+		if usage.UsedPercent < p.gcConfig.DiskSoftPercent {
+			return nil
+		}
+		if !logged && t != nil {
+			t.appendLog(fmt.Sprintf("  disk usage %d%% reached soft limit %d%%; waiting for GC to reach resume limit %d%%", usage.UsedPercent, p.gcConfig.DiskSoftPercent, p.gcConfig.DiskResumePercent))
+			logged = true
+		}
+		if err := p.runDockerGC(t, "soft-limit"); err != nil && t != nil {
+			t.appendLog(fmt.Sprintf("  [warn] docker GC failed: %v", err))
+		}
+		usage, err = p.currentDiskUsage()
+		if err != nil || usage.UsedPercent <= p.gcConfig.DiskResumePercent {
+			return nil
+		}
+
+		timer := time.NewTimer(p.gcConfig.DiskCheckInterval)
+		select {
+		case <-p.stopCh:
+			timer.Stop()
+			return fmt.Errorf("stopped while waiting for disk capacity")
+		case <-timer.C:
+		}
 	}
 }
 
-func (p *Pool) runDockerSystemPrune(t *Task) error {
+func (p *Pool) runGCManager() {
+	defer p.wg.Done()
+	ticker := time.NewTicker(p.gcConfig.GCInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		case <-ticker.C:
+			p.maybeRunIdleGC()
+		}
+	}
+}
+
+func (p *Pool) maybeRunIdleGC() {
+	p.activeMu.Lock()
+	active := p.activeBuilds
+	lastBuildAt := p.lastBuildAt
+	p.activeMu.Unlock()
+	if active > 0 {
+		return
+	}
+	if !lastBuildAt.IsZero() && time.Since(lastBuildAt) < p.gcConfig.GCIdleFor {
+		return
+	}
+	usage, err := p.currentDiskUsage()
+	if err != nil {
+		log.Printf("warn: disk usage check failed: %v", err)
+		return
+	}
+	if usage.UsedPercent < p.gcConfig.DiskSoftPercent {
+		return
+	}
+	if err := p.runDockerGC(nil, "idle-soft-limit"); err != nil {
+		log.Printf("warn: docker GC failed: %v", err)
+	}
+}
+
+func (p *Pool) runDockerGC(t *Task, reason string) error {
 	p.gcMu.Lock()
 	defer p.gcMu.Unlock()
 
-	cmd := exec.Command("docker", "system", "prune", "-af", "--volumes")
-	output, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(output))
+	if t != nil {
+		t.appendLog("")
+		t.appendLog(fmt.Sprintf("─── Maintenance: docker builder prune (%s) ───", reason))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	var keepStorage uint64
+	if usage, err := p.currentDiskUsage(); err == nil && usage.TotalBytes > 0 && p.gcConfig.GCTargetPercent > 0 {
+		keepStorage = usage.TotalBytes * uint64(p.gcConfig.GCTargetPercent) / 100
+	}
+	output, err := p.dockerPrune(ctx, keepStorage)
+	text := strings.TrimSpace(output)
 	if t != nil {
 		if text == "" {
-			t.appendLog("  Docker cleanup finished.")
+			t.appendLog("  Docker build cache cleanup finished.")
 		} else {
 			for _, line := range strings.Split(truncate(text, 600), "\n") {
 				t.appendLog("  " + line)
 			}
 		}
 	} else if text != "" {
-		log.Printf("docker prune: %s", truncate(text, 600))
+		log.Printf("docker GC: %s", truncate(text, 600))
 	} else {
-		log.Printf("docker prune: cleanup finished")
+		log.Printf("docker GC: cleanup finished")
 	}
-	if err != nil {
-		return err
+	return err
+}
+
+func (p *Pool) currentDiskUsage() (DiskUsage, error) {
+	path := p.workDir
+	if path == "" {
+		path = "."
 	}
-	return nil
+	return p.diskUsage(path)
+}
+
+func defaultDiskUsage(path string) (DiskUsage, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return DiskUsage{}, err
+	}
+	total := stat.Blocks * uint64(stat.Bsize)
+	free := stat.Bavail * uint64(stat.Bsize)
+	usedPercent := 0
+	if total > 0 {
+		usedPercent = int(((total - free) * 100) / total)
+	}
+	return DiskUsage{
+		Path:        path,
+		UsedPercent: usedPercent,
+		FreeBytes:   free,
+		TotalBytes:  total,
+	}, nil
+}
+
+func defaultDockerPrune(ctx context.Context, keepStorage uint64) (string, error) {
+	args := []string{"builder", "prune", "-af"}
+	if keepStorage > 0 {
+		args = append(args, "--keep-storage", fmt.Sprintf("%d", keepStorage))
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+func formatBytes(bytes uint64) string {
+	const unit = 1024
+	if bytes < unit {
+		return fmt.Sprintf("%dB", bytes)
+	}
+	div, exp := uint64(unit), 0
+	for n := bytes / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
 // ---- USS download via envhub pipeline API ----

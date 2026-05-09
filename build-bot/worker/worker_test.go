@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -150,7 +152,10 @@ func TestPersistTaskDropsCompletedLogsAfterWrite(t *testing.T) {
 func TestSubmitDefaultsSandboxTemplatePreparationOff(t *testing.T) {
 	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0)
 
-	task := pool.Submit("demo", "1.0.0", "uss://demo")
+	task, _, err := pool.Submit("demo", "1.0.0", "uss://demo")
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
 
 	if task.Snapshot().PrepareSandboxTemplate {
 		t.Fatalf("direct build-bot trigger should not prepare sandbox template by default")
@@ -160,9 +165,83 @@ func TestSubmitDefaultsSandboxTemplatePreparationOff(t *testing.T) {
 func TestSubmitCanEnableSandboxTemplatePreparation(t *testing.T) {
 	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0)
 
-	task := pool.Submit("demo", "1.0.0", "uss://demo", SubmitOptions{PrepareSandboxTemplate: true})
+	task, _, err := pool.Submit("demo", "1.0.0", "uss://demo", SubmitOptions{PrepareSandboxTemplate: true})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
 
 	if !task.Snapshot().PrepareSandboxTemplate {
 		t.Fatalf("expected sandbox template preparation to be enabled")
+	}
+}
+
+func TestSubmitRejectsWhenDiskHardLimitExceeded(t *testing.T) {
+	config := DefaultGCConfig()
+	config.DiskHardPercent = 90
+	pool := NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config)
+	pool.diskUsage = func(string) (DiskUsage, error) {
+		return DiskUsage{UsedPercent: 91}, nil
+	}
+
+	task, created, err := pool.Submit("demo", "1.0.0", "uss://demo")
+
+	if !errors.Is(err, ErrDiskHardLimit) {
+		t.Fatalf("expected ErrDiskHardLimit, got %v", err)
+	}
+	if task != nil {
+		t.Fatalf("hard limit should not create task")
+	}
+	if created {
+		t.Fatalf("hard limit should not report created task")
+	}
+	if got := len(pool.ListTasks()); got != 0 {
+		t.Fatalf("hard limit should not persist task, got %d tasks", got)
+	}
+}
+
+func TestWorkerWaitsForDiskResumeBelowSoftLimit(t *testing.T) {
+	config := DefaultGCConfig()
+	config.DiskSoftPercent = 80
+	config.DiskResumePercent = 70
+	config.GCInterval = time.Hour
+	config.DiskCheckInterval = time.Millisecond
+	pool := NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config)
+
+	checks := 0
+	gcRuns := 0
+	pool.diskUsage = func(string) (DiskUsage, error) {
+		checks++
+		if checks < 3 {
+			return DiskUsage{UsedPercent: 85, TotalBytes: 1000}, nil
+		}
+		return DiskUsage{UsedPercent: 69, TotalBytes: 1000}, nil
+	}
+	pool.dockerPrune = func(context.Context, uint64) (string, error) {
+		gcRuns++
+		return "fake prune", nil
+	}
+
+	task := &Task{
+		ID:        "queued-task",
+		EnvName:   "demo",
+		Version:   "1.0.0",
+		USSUrl:    "uss://demo",
+		Status:    StatusPending,
+		CreatedAt: time.Now(),
+		Logs:      []string{},
+	}
+
+	if err := pool.waitForDiskCapacity(task); err != nil {
+		t.Fatalf("waitForDiskCapacity: %v", err)
+	}
+	if checks != 3 {
+		t.Fatalf("expected worker to wait until resume threshold, got %d checks", checks)
+	}
+	if gcRuns != 1 {
+		t.Fatalf("expected one GC run, got %d", gcRuns)
+	}
+	logs := task.Snapshot().Logs
+	if len(logs) == 0 || logs[0] == "" {
+		t.Fatalf("expected disk wait log, got %#v", logs)
 	}
 }
