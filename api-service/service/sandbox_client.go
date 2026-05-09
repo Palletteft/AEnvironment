@@ -354,7 +354,18 @@ func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
 func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context, env *backend.Env) (resolvedSandboxTemplate, error) {
 	template := s.resolveTemplate(env)
 	resolved := resolvedSandboxTemplate{Name: template}
-	if template != "base" || env == nil || env.GetImage() == "" || s.templateManager == nil {
+
+	if template != "base" {
+		if s.templateManager == nil {
+			return resolved, nil
+		}
+		if _, err := s.templateManager.EnsureTemplateActive(ctx, template); err != nil {
+			return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate sandbox template %q: %w", template, err)
+		}
+		return resolved, nil
+	}
+
+	if env == nil || env.GetImage() == "" || s.templateManager == nil {
 		return resolved, nil
 	}
 

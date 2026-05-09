@@ -81,10 +81,15 @@ func TestResolveTemplate_IgnoresBuildConfig(t *testing.T) {
 	}
 }
 
-func TestResolveTemplateForCreate_ExplicitTemplateSkipsAutoTemplate(t *testing.T) {
+func TestResolveTemplateForCreate_ActivatesExplicitTemplate(t *testing.T) {
 	svc := newTestSandboxService()
 	manager := &fakeSandboxTemplateLifecycleManager{
-		templates: map[string]*sandboxtemplate.TemplateInfo{},
+		templates: map[string]*sandboxtemplate.TemplateInfo{
+			"custom-tpl": {
+				TemplateName: "custom-tpl",
+				RefImage:     "harbor.example.com/demo:1.0.0",
+			},
+		},
 	}
 	svc.templateManager = manager
 	env := &backend.Env{
@@ -103,8 +108,11 @@ func TestResolveTemplateForCreate_ExplicitTemplateSkipsAutoTemplate(t *testing.T
 	if resolved.Name != "custom-tpl" || resolved.UsesAuto {
 		t.Fatalf("expected explicit custom template, got %#v", resolved)
 	}
-	if len(manager.getCalls) != 0 || len(manager.activeCalls) != 0 {
-		t.Fatalf("expected no auto template calls, got get=%v active=%v", manager.getCalls, manager.activeCalls)
+	if len(manager.getCalls) != 0 {
+		t.Fatalf("expected explicit template activation without auto template inspection, got get=%v", manager.getCalls)
+	}
+	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != "custom-tpl" {
+		t.Fatalf("expected activation for explicit template, got %v", manager.activeCalls)
 	}
 }
 

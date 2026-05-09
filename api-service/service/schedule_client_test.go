@@ -17,7 +17,8 @@ limitations under the License.
 package service
 
 import (
-	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -47,10 +48,30 @@ func TestScheduleClientServicesURLEncodesEnvName(t *testing.T) {
 }
 
 func TestFilter(t *testing.T) {
-	scheduleClient := NewScheduleClient("http://6.1.224.11:8080")
-	all_pods, err := scheduleClient.FilterPods()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatalf("method=%s want GET", r.Method)
+		}
+		if r.URL.Path != "/pods" {
+			t.Fatalf("path=%s want /pods", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("filter"); got != "expired" {
+			t.Fatalf("filter=%q want expired", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"code":0,"data":[{"id":"pod-1","status":"Running"}]}`))
+	}))
+	defer server.Close()
+
+	scheduleClient := NewScheduleClient(server.URL)
+	allPods, err := scheduleClient.FilterPods()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Print(all_pods)
+	if allPods == nil || len(*allPods) != 1 {
+		t.Fatalf("expected 1 pod, got %#v", allPods)
+	}
+	if (*allPods)[0].ID != "pod-1" {
+		t.Fatalf("expected pod-1, got %#v", (*allPods)[0])
+	}
 }

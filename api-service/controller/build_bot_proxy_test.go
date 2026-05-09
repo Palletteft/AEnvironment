@@ -11,6 +11,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type closeNotifyRecorder struct {
+	*httptest.ResponseRecorder
+	closeNotify chan bool
+}
+
+func newCloseNotifyRecorder() *closeNotifyRecorder {
+	return &closeNotifyRecorder{
+		ResponseRecorder: httptest.NewRecorder(),
+		closeNotify:      make(chan bool, 1),
+	}
+}
+
+func (r *closeNotifyRecorder) CloseNotify() <-chan bool {
+	return r.closeNotify
+}
+
 func TestNewBuildBotProxyNormalizesTargets(t *testing.T) {
 	proxy := NewBuildBotProxy([]string{
 		"10.161.52.102",
@@ -73,7 +89,7 @@ func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 
 	triggerReq := httptest.NewRequest(http.MethodPost, "/api/build-bot/trigger", strings.NewReader(`{"env_name":"env","version":"v1","uss_url":"uss://"}`))
 	triggerReq.Header.Set("Content-Type", "application/json")
-	triggerResp := httptest.NewRecorder()
+	triggerResp := newCloseNotifyRecorder()
 	router.ServeHTTP(triggerResp, triggerReq)
 	if triggerResp.Code != http.StatusAccepted {
 		t.Fatalf("trigger status=%d body=%s", triggerResp.Code, triggerResp.Body.String())
@@ -126,7 +142,7 @@ func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 	}
 
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/"+selectedState.taskID+"/stream", nil)
-	streamResp := httptest.NewRecorder()
+	streamResp := newCloseNotifyRecorder()
 	router.ServeHTTP(streamResp, streamReq)
 	if streamResp.Code != http.StatusOK {
 		t.Fatalf("stream status=%d body=%s", streamResp.Code, streamResp.Body.String())
@@ -162,7 +178,7 @@ func TestBuildBotProxyRetriesUnavailableTargetWithRandomFallback(t *testing.T) {
 
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/task-retry/stream", nil)
 	streamReq.Header.Set(headerBuildBotTarget, unavailableURL)
-	streamResp := httptest.NewRecorder()
+	streamResp := newCloseNotifyRecorder()
 	router.ServeHTTP(streamResp, streamReq)
 	if streamResp.Code != http.StatusOK {
 		t.Fatalf("stream status=%d body=%s", streamResp.Code, streamResp.Body.String())
@@ -205,7 +221,7 @@ func TestBuildBotProxyRetriesTriggerWithOriginalRequestBody(t *testing.T) {
 	reqBody := `{"env_name":"env","version":"retry","uss_url":"uss://"}`
 	triggerReq := httptest.NewRequest(http.MethodPost, "/api/build-bot/trigger", strings.NewReader(reqBody))
 	triggerReq.Header.Set("Content-Type", "application/json")
-	triggerResp := httptest.NewRecorder()
+	triggerResp := newCloseNotifyRecorder()
 	router.ServeHTTP(triggerResp, triggerReq)
 
 	if triggerResp.Code != http.StatusAccepted {
@@ -246,7 +262,7 @@ func TestBuildBotProxyAllowsReturnedTargetHeaderForTaskStream(t *testing.T) {
 
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/task-two/stream", nil)
 	streamReq.Header.Set(headerBuildBotTarget, backendTwo.URL)
-	streamResp := httptest.NewRecorder()
+	streamResp := newCloseNotifyRecorder()
 	router.ServeHTTP(streamResp, streamReq)
 	if streamResp.Code != http.StatusOK {
 		t.Fatalf("stream status=%d body=%s", streamResp.Code, streamResp.Body.String())
