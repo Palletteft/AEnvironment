@@ -25,7 +25,6 @@ const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
 type sandboxTemplateLifecycleManager interface {
 	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
 	EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error)
-	EnsureTemplateActiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error)
 	EnsureTemplateInactiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error)
 }
 
@@ -409,7 +408,7 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 		if s.templateManager == nil {
 			return resolved, nil
 		}
-		if _, err := s.templateManager.EnsureTemplateActiveNoWait(template); err != nil {
+		if _, err := s.templateManager.EnsureTemplateActive(ctx, template); err != nil {
 			return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate sandbox template %q: %w", template, err)
 		}
 		return resolved, nil
@@ -436,7 +435,7 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 		return resolved, nil
 	}
 
-	if _, err := s.templateManager.EnsureTemplateActiveNoWait(autoTemplate); err != nil {
+	if _, err := s.templateManager.EnsureTemplateActive(ctx, autoTemplate); err != nil {
 		return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate auto sandbox template %q: %w", autoTemplate, err)
 	}
 	return resolvedSandboxTemplate{Name: autoTemplate, UsesAuto: true}, nil

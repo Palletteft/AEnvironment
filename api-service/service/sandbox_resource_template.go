@@ -319,28 +319,6 @@ func (s *SandboxTemplateService) EnsureTemplateActive(ctx context.Context, name 
 	return s.WaitTemplateReady(ctx, templateName, defaultSandboxTemplateReadyPoll)
 }
 
-func (s *SandboxTemplateService) EnsureTemplateActiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error) {
-	templateName := strings.TrimSpace(name)
-	if templateName == "" {
-		return nil, &SandboxTemplateValidationError{Message: "name is required"}
-	}
-
-	info, err := s.GetTemplate(templateName)
-	if err != nil {
-		return nil, err
-	}
-	if SandboxTemplateStatusIs(info, "deleted") {
-		return nil, fmt.Errorf("sandbox template %q is deleted", templateName)
-	}
-	if sandboxTemplateShouldActivate(info) {
-		if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusActive); err != nil {
-			return nil, err
-		}
-		return s.GetTemplate(templateName)
-	}
-	return info, nil
-}
-
 func (s *SandboxTemplateService) EnsureTemplateInactive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error) {
 	templateName := strings.TrimSpace(name)
 	if templateName == "" {

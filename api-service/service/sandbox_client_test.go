@@ -20,11 +20,9 @@ type fakeSandboxTemplateLifecycleManager struct {
 	templates     map[string]*sandboxtemplate.TemplateInfo
 	getCalls      []string
 	activeCalls   []string
-	noWaitCalls   []string
 	inactiveCalls []string
 	getErr        error
 	activeErr     error
-	noWaitErr     error
 	inactiveErr   error
 }
 
@@ -45,19 +43,6 @@ func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActive(_ context.Con
 	f.activeCalls = append(f.activeCalls, name)
 	if f.activeErr != nil {
 		return nil, f.activeErr
-	}
-	info, ok := f.templates[name]
-	if !ok {
-		return nil, fmt.Errorf("template %q not found", name)
-	}
-	cloned := *info
-	return &cloned, nil
-}
-
-func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error) {
-	f.noWaitCalls = append(f.noWaitCalls, name)
-	if f.noWaitErr != nil {
-		return nil, f.noWaitErr
 	}
 	info, ok := f.templates[name]
 	if !ok {
@@ -142,11 +127,8 @@ func TestResolveTemplateForCreate_ActivatesExplicitTemplate(t *testing.T) {
 	if len(manager.getCalls) != 0 {
 		t.Fatalf("expected explicit template activation without auto template inspection, got get=%v", manager.getCalls)
 	}
-	if len(manager.activeCalls) != 0 {
-		t.Fatalf("expected explicit template activation to skip warm-ready wait, got wait calls %v", manager.activeCalls)
-	}
-	if len(manager.noWaitCalls) != 1 || manager.noWaitCalls[0] != "custom-tpl" {
-		t.Fatalf("expected no-wait activation for explicit template, got %v", manager.noWaitCalls)
+	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != "custom-tpl" {
+		t.Fatalf("expected activation with warm-ready wait for explicit template, got %v", manager.activeCalls)
 	}
 }
 
@@ -178,11 +160,8 @@ func TestResolveTemplateForCreate_UsesAutoTemplateWhenAvailable(t *testing.T) {
 	if resolved.Name != autoName || !resolved.UsesAuto {
 		t.Fatalf("expected auto template %q, got %#v", autoName, resolved)
 	}
-	if len(manager.activeCalls) != 0 {
-		t.Fatalf("expected auto template activation to skip warm-ready wait, got wait calls %v", manager.activeCalls)
-	}
-	if len(manager.noWaitCalls) != 1 || manager.noWaitCalls[0] != autoName {
-		t.Fatalf("expected no-wait activation for auto template %q, got %v", autoName, manager.noWaitCalls)
+	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != autoName {
+		t.Fatalf("expected activation with warm-ready wait for auto template %q, got %v", autoName, manager.activeCalls)
 	}
 }
 
