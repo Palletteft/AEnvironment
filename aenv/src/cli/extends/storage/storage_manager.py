@@ -14,9 +14,11 @@
 
 import fnmatch
 import os
+import random
 import shutil
 import tarfile
 import tempfile
+import time
 import zipfile
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -27,16 +29,118 @@ from urllib.parse import urlparse
 
 import requests
 
-from cli.client.aenv_hub_client import AEnvHubClient
+from cli.client.aenv_hub_client import AEnvHubClient, AEnvHubError, RateLimitError
 from cli.utils.cli_config import get_config_manager
-
 
 # Patterns always excluded from uploads regardless of .dockerignore
 _BUILTIN_EXCLUDE = [
-    "__pycache__", "*.py[cod]", "*$py.class", "*.so",
-    ".Python", ".venv", "venv/", ".pytest_cache", ".coverage",
-    "*.egg-info", ".DS_Store", "Thumbs.db",
+    "__pycache__",
+    "*.py[cod]",
+    "*$py.class",
+    "*.so",
+    ".Python",
+    ".venv",
+    "venv/",
+    ".pytest_cache",
+    ".coverage",
+    "*.egg-info",
+    ".DS_Store",
+    "Thumbs.db",
 ]
+
+_RETRYABLE_HTTP_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.getenv(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+_REMOTE_STORAGE_MAX_ATTEMPTS = _env_int("AENV_REMOTE_STORAGE_MAX_ATTEMPTS", 5)
+_REMOTE_STORAGE_RETRY_BASE_SECONDS = _env_float(
+    "AENV_REMOTE_STORAGE_RETRY_BASE_SECONDS", 1.0
+)
+_REMOTE_STORAGE_RETRY_MAX_SECONDS = _env_float(
+    "AENV_REMOTE_STORAGE_RETRY_MAX_SECONDS", 20.0
+)
+_REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS = _env_float(
+    "AENV_REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS", 10.0
+)
+_REMOTE_STORAGE_READ_TIMEOUT_SECONDS = _env_float(
+    "AENV_REMOTE_STORAGE_READ_TIMEOUT_SECONDS", 120.0
+)
+
+
+def _is_retryable_remote_storage_error(exc: Exception) -> bool:
+    if isinstance(exc, RateLimitError):
+        return True
+
+    if isinstance(exc, requests.HTTPError):
+        response = exc.response
+        return (
+            response is not None
+            and response.status_code in _RETRYABLE_HTTP_STATUS_CODES
+        )
+
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+
+    if isinstance(exc, AEnvHubError):
+        message = str(exc).lower()
+        transient_markers = (
+            "request timeout",
+            "connection error",
+            "request error",
+            "too many requests",
+        )
+        if any(marker in message for marker in transient_markers):
+            return True
+        return any(
+            f"http {status}" in message for status in _RETRYABLE_HTTP_STATUS_CODES
+        )
+
+    return False
+
+
+def _remote_storage_error_summary(exc: Exception) -> str:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code}"
+    return exc.__class__.__name__
+
+
+def _remote_storage_retry_delay(attempt: int) -> float:
+    delay = min(
+        _REMOTE_STORAGE_RETRY_MAX_SECONDS,
+        _REMOTE_STORAGE_RETRY_BASE_SECONDS * (2 ** (attempt - 1)),
+    )
+    return delay + random.uniform(0, min(1.0, delay * 0.2))
+
+
+def _with_remote_storage_retries(operation, description: str):
+    for attempt in range(1, _REMOTE_STORAGE_MAX_ATTEMPTS + 1):
+        try:
+            return operation()
+        except Exception as exc:
+            if (
+                attempt >= _REMOTE_STORAGE_MAX_ATTEMPTS
+                or not _is_retryable_remote_storage_error(exc)
+            ):
+                raise
+            delay = _remote_storage_retry_delay(attempt)
+            print(
+                f"⚠️  {description} failed with {_remote_storage_error_summary(exc)}; "
+                f"retrying in {delay:.1f}s ({attempt}/{_REMOTE_STORAGE_MAX_ATTEMPTS})"
+            )
+            time.sleep(delay)
 
 
 def _load_ignore_patterns(work_dir: Path) -> list[str]:
@@ -61,7 +165,9 @@ def _is_excluded(rel_path: Path, patterns: list[str]) -> bool:
         if any(fnmatch.fnmatch(part, clean) for part in parts):
             return True
         # Also match the full relative path
-        if fnmatch.fnmatch(rel_str, pattern) or fnmatch.fnmatch(rel_str, f"**/{pattern}"):
+        if fnmatch.fnmatch(rel_str, pattern) or fnmatch.fnmatch(
+            rel_str, f"**/{pattern}"
+        ):
             return True
     return False
 
@@ -155,15 +261,15 @@ class LocalStorage(Storage):
 
         custom = config.get("custom", {})
         raw_prefix = custom.get("prefix", "/home/aenvs")
-        
+
         default_prefix = str(Path.home() / ".aenv" / "envs")
         # Ensure prefix is safe and not root directory
-        if raw_prefix in ('', '/', None):
+        if raw_prefix in ("", "/", None):
             prefix = default_prefix
         else:
             prefix = str(Path(raw_prefix).expanduser().resolve())
             # Double check it's not root
-            if prefix == '/':
+            if prefix == "/":
                 prefix = default_prefix
         infos = context.infos
         name = infos.get("name")
@@ -453,7 +559,9 @@ class AEnvHubStorage(Storage):
         hub_client = AEnvHubClient.load_client()
         code_url = infos.get("code_url", "")
         if not code_url:
-            print("⚠️  codeUrl is empty — this env has no source code uploaded to remote storage")
+            print(
+                "⚠️  codeUrl is empty — this env has no source code uploaded to remote storage"
+            )
             return False
         file_paths = hub_client.list_env_files(name, version, code_url=code_url)
         if not file_paths:
@@ -463,14 +571,26 @@ class AEnvHubStorage(Storage):
         print(f"Downloading {len(file_paths)} files...")
 
         def _download_one(rel_path: str) -> str:
-            signed_url = hub_client.apply_sign_url(name, version, style="read", file=rel_path)
-            local_file = dest_dir / rel_path
-            local_file.parent.mkdir(parents=True, exist_ok=True)
-            response = requests.get(signed_url, stream=True)
-            response.raise_for_status()
-            with open(local_file, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
+            def _download():
+                signed_url = hub_client.apply_sign_url(
+                    name, version, style="read", file=rel_path
+                )
+                local_file = dest_dir / rel_path
+                local_file.parent.mkdir(parents=True, exist_ok=True)
+                response = requests.get(
+                    signed_url,
+                    stream=True,
+                    timeout=(
+                        _REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS,
+                        _REMOTE_STORAGE_READ_TIMEOUT_SECONDS,
+                    ),
+                )
+                response.raise_for_status()
+                with open(local_file, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        f.write(chunk)
+
+            _with_remote_storage_retries(_download, f"Download {rel_path}")
             return rel_path
 
         done = 0
@@ -500,7 +620,8 @@ class AEnvHubStorage(Storage):
 
         ignore_patterns = _load_ignore_patterns(work_dir)
         files = [
-            p for p in work_dir.rglob("*")
+            p
+            for p in work_dir.rglob("*")
             if p.is_file()
             and not any(part.startswith(".") for part in p.relative_to(work_dir).parts)
             and not _is_excluded(p.relative_to(work_dir), ignore_patterns)
@@ -509,10 +630,13 @@ class AEnvHubStorage(Storage):
 
         # OSS path format is fixed: <scheme>://<host>/<prefix>/<name>-<version>/<file>
         # Get a sample signed URL upfront to extract the stable base (scheme+host+prefix).
-        sample_url = hub_client.apply_sign_url(name, version, file=files[0].relative_to(work_dir).as_posix())
+        sample_rel = files[0].relative_to(work_dir).as_posix()
+        sample_url = _with_remote_storage_retries(
+            lambda: hub_client.apply_sign_url(name, version, file=sample_rel),
+            f"Sign upload URL for {sample_rel}",
+        )
         parsed = urlparse(sample_url)
         # Strip query string and the file portion; result is .../name-version
-        sample_rel = files[0].relative_to(work_dir).as_posix()
         base_path = parsed.path
         if base_path.endswith("/" + sample_rel):
             base_path = base_path[: -(len(sample_rel) + 1)]
@@ -520,10 +644,22 @@ class AEnvHubStorage(Storage):
 
         def _upload_one(file_path: Path) -> str:
             rel_str = file_path.relative_to(work_dir).as_posix()
-            oss_url = hub_client.apply_sign_url(name, version, file=rel_str)
-            with open(file_path, "rb") as f:
-                response = requests.put(oss_url, data=f, headers=headers)
-                response.raise_for_status()
+
+            def _upload():
+                oss_url = hub_client.apply_sign_url(name, version, file=rel_str)
+                with open(file_path, "rb") as f:
+                    response = requests.put(
+                        oss_url,
+                        data=f,
+                        headers=headers,
+                        timeout=(
+                            _REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS,
+                            _REMOTE_STORAGE_READ_TIMEOUT_SECONDS,
+                        ),
+                    )
+                    response.raise_for_status()
+
+            _with_remote_storage_retries(_upload, f"Upload {rel_str}")
             return rel_str
 
         done = 0
