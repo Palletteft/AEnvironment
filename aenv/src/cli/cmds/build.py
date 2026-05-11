@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict
@@ -38,6 +39,8 @@ from cli.extends.artifacts.artifacts_builder import (
 )
 from cli.extends.storage.storage_manager import StorageContext, load_storage
 from cli.utils.cli_config import get_config_manager
+from aenv.build.core import BuildRequest
+from aenv.daemon.client import forward_build_to_daemon
 
 
 class BuildProgressTracker:
@@ -55,7 +58,9 @@ class BuildProgressTracker:
             console=self.console,
         )
 
-    def start_build(self, image_name: str, tag: str, platform: str, build_type: str = "local") -> None:
+    def start_build(
+        self, image_name: str, tag: str, platform: str, build_type: str = "local"
+    ) -> None:
         """Start the build process with progress display."""
         self.console.print(
             Panel(
@@ -86,7 +91,9 @@ class BuildProgressTracker:
         prefix = styles.get(style, "[blue]ℹ[/blue]")
         self.console.print(f"{prefix} {message}")
 
-    def show_build_summary(self, image_name: str, tag: str, duration: float, build_type: str = "local") -> None:
+    def show_build_summary(
+        self, image_name: str, tag: str, duration: float, build_type: str = "local"
+    ) -> None:
         """Display build summary."""
         table = Table(
             title="Build Summary", show_header=True, header_style="bold magenta"
@@ -180,7 +187,11 @@ def build(
     build_config = config_manager.get_build_config().copy()
 
     # --type flag takes highest precedence, then project config.json, then cli_config
-    build_type = build_type_override or env_build_config.get("buildConfig", {}).get("type") or build_config.get("type", "local")
+    build_type = (
+        build_type_override
+        or env_build_config.get("buildConfig", {}).get("type")
+        or build_config.get("type", "local")
+    )
 
     # Initialize build context
     work_path = Path(work_dir).resolve()
@@ -205,6 +216,38 @@ def build(
     # build_type "remote": upload source to USS then delegate to the remote
     # build_bot service; no local Docker daemon required.
     if build_type == "remote":
+        request = BuildRequest(
+            config_dir=str(Path(".").resolve()),
+            work_dir=str(work_path),
+            image_name=image_name,
+            image_tag=(
+                image_tag
+                if isinstance(image_tag, str)
+                else (image_tag[0] if image_tag else "")
+            ),
+            build_type=build_type,
+            build_config=build_config,
+            env_build_config=env_build_config,
+            push=push,
+        )
+        if _should_use_daemon():
+            try:
+                result = forward_build_to_daemon(request, console)
+            except Exception as e:
+                console.print(f"[red]Daemon build failed: {e}[/red]")
+                raise click.Abort() from e
+            console.print(
+                Panel(
+                    f"[bold green]Build completed successfully![/bold green]\n"
+                    f"Image: [cyan]{result.get('image', '')}[/cyan]\n"
+                    f"Tags: [yellow]{request.image_tag}[/yellow]\n"
+                    f"Build Type: [magenta]remote[/magenta]\n"
+                    f"Duration: [magenta]{float(result.get('duration', 0.0)):.2f}s[/magenta]",
+                    title="Build Complete",
+                    border_style="green",
+                )
+            )
+            return
         _run_remote_bot_build(
             console=console,
             work_path=work_path,
@@ -413,7 +456,15 @@ def _refresh_env_artifact(env_config, artifact):
         f.write(json.dumps(env_config, indent=4))
 
 
-def _run_remote_bot_build(console, work_path, image_name, image_tag, build_config, env_build_config, push=False):
+def _run_remote_bot_build(
+    console,
+    work_path,
+    image_name,
+    image_tag,
+    build_config,
+    env_build_config,
+    push=False,
+):
     """Upload source to USS then trigger remote build_bot and stream logs.
 
     This is the remote build path: no local Docker required.
@@ -426,8 +477,12 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
         SANDBOX_REGISTRY_NAMESPACE,
     )
 
-    tag = image_tag if isinstance(image_tag, str) else (image_tag[0] if image_tag else "")
-    full_image = f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{tag}"
+    tag = (
+        image_tag if isinstance(image_tag, str) else (image_tag[0] if image_tag else "")
+    )
+    full_image = (
+        f"{SANDBOX_REGISTRY_HOST}/{SANDBOX_REGISTRY_NAMESPACE}/{image_name}:{tag}"
+    )
 
     console.print(
         Panel(
@@ -502,3 +557,8 @@ def _run_remote_bot_build(console, work_path, image_name, image_tag, build_confi
     tracker.console = console
     tracker.show_build_summary(full_image, tag, duration, "remote")
     _refresh_env_artifact(env_build_config, full_image)
+
+
+def _should_use_daemon() -> bool:
+    value = os.environ.get("AENV_DAEMON", "1").strip().lower()
+    return value not in {"0", "false", "no", "off"}

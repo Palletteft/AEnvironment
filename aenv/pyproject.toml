@@ -69,8 +69,10 @@ Documentation = "https://inclusionai.github.io/AEnvironment"
 [tool.setuptools]
 packages = [
     "aenv",
+    "aenv.build",
     "aenv.client",
     "aenv.core",
+    "aenv.daemon",
     "aenv.server",
     "cli",
     "cli.client",
