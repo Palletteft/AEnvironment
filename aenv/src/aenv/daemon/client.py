@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import socket
@@ -29,24 +30,33 @@ def ensure_daemon_running(
         return socket_path
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["AENV_DAEMON_SOCKET"] = str(socket_path)
-    env["AENV_DAEMON_IDLE_TIMEOUT"] = str(idle_timeout)
-    env["AENV_DAEMON_CHILD"] = "1"
-    subprocess.Popen(
-        [sys.executable, "-m", "aenv.daemon.entry"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=env,
-        start_new_session=True,
-    )
+    lock_path = socket_path.with_name(f"{socket_path.name}.lock")
+    with lock_path.open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            if _can_connect(socket_path):
+                return socket_path
 
-    deadline = time.time() + wait_timeout
-    while time.time() < deadline:
-        if _can_connect(socket_path):
-            return socket_path
-        time.sleep(0.05)
+            env = os.environ.copy()
+            env["AENV_DAEMON_SOCKET"] = str(socket_path)
+            env["AENV_DAEMON_IDLE_TIMEOUT"] = str(idle_timeout)
+            env["AENV_DAEMON_CHILD"] = "1"
+            subprocess.Popen(
+                [sys.executable, "-m", "aenv.daemon.entry"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+            )
+
+            deadline = time.time() + wait_timeout
+            while time.time() < deadline:
+                if _can_connect(socket_path):
+                    return socket_path
+                time.sleep(0.05)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
     raise RuntimeError(f"aenv daemon did not become ready at {socket_path}")
 
 
