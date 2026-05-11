@@ -37,6 +37,15 @@ For the current production host, prefer placing runtime state on `/data`:
 
 This avoids filling `/home` and `/`.
 
+Docker and containerd storage should also live on `/data` in production:
+
+- Docker data-root: `/data/docker/docker`
+- containerd root: `/data/docker/containerd`
+
+The deploy script configures these paths by default. It requires `/data` to
+already exist, then creates `/data/docker` as needed. Set
+`AENV_CONFIGURE_DOCKER_STORAGE=0` to skip this step.
+
 ## Production startup
 
 Production startup is maintained in this directory:

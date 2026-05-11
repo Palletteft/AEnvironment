@@ -24,6 +24,14 @@ set +a
 
 BUILD_BOT_PORT="${BUILD_BOT_PORT:-8089}"
 
+sudo systemctl stop "${SERVICE_NAME}" || true
+sudo env \
+  AENV_CONFIGURE_DOCKER_STORAGE="${AENV_CONFIGURE_DOCKER_STORAGE:-1}" \
+  AENV_DOCKER_DATA_ROOT="${AENV_DOCKER_DATA_ROOT:-/data/docker/docker}" \
+  AENV_CONTAINERD_ROOT="${AENV_CONTAINERD_ROOT:-/data/docker/containerd}" \
+  AENV_CREATE_DOCKER_STORAGE_BASE="${AENV_CREATE_DOCKER_STORAGE_BASE:-0}" \
+  bash "${SCRIPT_DIR}/configure-docker-storage.sh"
+
 rsync -a --delete \
   --exclude '.git/' \
   --exclude '.idea/' \
@@ -43,7 +51,6 @@ popd >/dev/null
 sudo install -m 0644 "${SCRIPT_DIR}/build-bot.service" "${SERVICE_TARGET}"
 sudo systemctl daemon-reload
 sudo systemctl enable "${SERVICE_NAME}"
-sudo systemctl stop "${SERVICE_NAME}" || true
 if pids="$(lsof -t -iTCP:"${BUILD_BOT_PORT}" -sTCP:LISTEN 2>/dev/null)"; then
   sudo kill ${pids} || true
   sleep 2
