@@ -14,7 +14,9 @@ Useful environment variables:
 
 - `BUILD_BOT_PORT`
 - `BUILD_BOT_WORKERS`
-  The current default is `10`. Adjust it via the env file if the host or workload changes.
+  The production default is `auto`, which uses `nproc * BUILD_BOT_WORKER_PER_CPU` rounded up.
+- `BUILD_BOT_WORKER_PER_CPU`
+  The production default is `1.2`.
 - `BUILD_BOT_WORK_DIR`
 - `BUILD_BOT_STORE_DIR`
 - `BUILD_BOT_ENVHUB`
@@ -35,17 +37,31 @@ For the current production host, prefer placing runtime state on `/data`:
 
 This avoids filling `/home` and `/`.
 
+## Production startup
+
+Production startup is maintained in this directory:
+
+- `start-prod.sh`: starts the compiled `build-bot/server` with production flags.
+- `build-bot.env.example`: default production environment file.
+
+The default environment file path is `/data/build-bot/config/build-bot.env`.
+Override it with `BUILD_BOT_ENV_FILE` when needed.
+
+```bash
+cd /data/build-bot/repo/build-bot
+BUILD_BOT_ENV_FILE=/data/build-bot/config/build-bot.env ./start-prod.sh
+```
+
 ## Remote deployment
 
 The repo includes deployment assets under [deploy/build-bot](../deploy/build-bot):
 
 - `build-bot.service`
-- `build-bot.env.example`
 - `install.sh`
 
 Typical flow on the remote host:
 
 1. Check out or sync the `AEnvironment` repo.
-2. Copy `deploy/build-bot/build-bot.env.example` to `/data/build-bot/config/build-bot.env` and fill the secrets.
+2. Copy `build-bot/build-bot.env.example` to `/data/build-bot/config/build-bot.env` and fill the secrets.
 3. Run `deploy/build-bot/install.sh`.
 4. Verify with `systemctl status build-bot` and `curl http://127.0.0.1:8089/api/tasks?page=1&limit=1`.

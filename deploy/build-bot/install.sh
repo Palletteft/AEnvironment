@@ -13,7 +13,7 @@ SERVICE_TARGET="${BUILD_BOT_SERVICE_TARGET:-/etc/systemd/system/${SERVICE_NAME}}
 mkdir -p "${DEPLOY_ROOT}/backup" "${DEPLOY_ROOT}/config" "${DEPLOY_ROOT}/log" "${DEPLOY_ROOT}/tasks" "${DEPLOY_ROOT}/workspace"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
-  cp "${SCRIPT_DIR}/build-bot.env.example" "${ENV_FILE}"
+  cp "${REPO_ROOT}/build-bot/build-bot.env.example" "${ENV_FILE}"
   echo "Created ${ENV_FILE}. Fill BUILD_BOT_PIPELINE_API_KEY before starting the service."
 fi
 
