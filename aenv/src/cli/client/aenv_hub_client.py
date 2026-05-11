@@ -32,8 +32,10 @@ from aenv.core.ca_bundle import ensure_default_ca_bundle
 from cli.utils.api_helpers import get_hub_base_url
 from cli.utils.cli_config import get_config_manager
 from cli.utils.credentials import load_cli_token, load_cookie
+from cli.utils.dns_cache import install_dns_cache
 
 ensure_default_ca_bundle()
+install_dns_cache()
 
 
 class EnvStatus(Enum):
