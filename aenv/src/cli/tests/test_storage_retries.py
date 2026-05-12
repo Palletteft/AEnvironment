@@ -97,24 +97,24 @@ def test_aenv_hub_upload_retries_put_and_uses_timeout(monkeypatch, tmp_path):
 
     puts = []
 
-    def fake_put(url, data, headers, timeout):
-        puts.append(
-            {
-                "url": url,
-                "headers": headers,
-                "timeout": timeout,
-                "file_name": Path(data.name).name,
-            }
-        )
-        if len(puts) == 1:
-            return FakeResponse(429)
-        return FakeResponse(200)
+    class FakeSession:
+        def put(self, url, data, headers, timeout):
+            puts.append(
+                {
+                    "url": url,
+                    "headers": headers,
+                    "timeout": timeout,
+                    "file_name": Path(data.name).name,
+                }
+            )
+            if len(puts) == 1:
+                return FakeResponse(429)
+            return FakeResponse(200)
 
     monkeypatch.setattr(
         storage_manager, "get_config_manager", lambda: FakeConfigManager()
     )
     monkeypatch.setattr(storage_manager, "AEnvHubClient", FakeHubClient)
-    monkeypatch.setattr(storage_manager.requests, "put", fake_put)
     monkeypatch.setattr(storage_manager, "_REMOTE_STORAGE_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(storage_manager, "_REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS", 3.0)
     monkeypatch.setattr(storage_manager, "_REMOTE_STORAGE_READ_TIMEOUT_SECONDS", 9.0)
@@ -123,7 +123,7 @@ def test_aenv_hub_upload_retries_put_and_uses_timeout(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(storage_manager.time, "sleep", lambda delay: None)
 
-    result = AEnvHubStorage().upload(
+    result = AEnvHubStorage(session=FakeSession()).upload(
         StorageContext(
             src_url=str(source),
             infos={"name": "env", "version": "v1"},
@@ -135,3 +135,21 @@ def test_aenv_hub_upload_retries_put_and_uses_timeout(monkeypatch, tmp_path):
     assert len(puts) == 2
     assert puts[0]["timeout"] == (3.0, 9.0)
     assert puts[1]["timeout"] == (3.0, 9.0)
+
+
+def test_aenv_hub_storage_uses_process_session(monkeypatch):
+    session = object()
+    calls = []
+
+    monkeypatch.setattr(
+        storage_manager,
+        "_get_remote_storage_session",
+        lambda: calls.append("session") or session,
+    )
+
+    first = AEnvHubStorage()
+    second = AEnvHubStorage()
+
+    assert first.session is session
+    assert second.session is session
+    assert calls == ["session", "session"]

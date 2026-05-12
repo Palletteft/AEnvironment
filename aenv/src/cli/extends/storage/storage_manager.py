@@ -28,6 +28,7 @@ from typing import Literal, Optional
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from cli.client.aenv_hub_client import AEnvHubClient, AEnvHubError, RateLimitError
 from cli.utils.cli_config import get_config_manager
@@ -78,6 +79,9 @@ _REMOTE_STORAGE_CONNECT_TIMEOUT_SECONDS = _env_float(
 _REMOTE_STORAGE_READ_TIMEOUT_SECONDS = _env_float(
     "AENV_REMOTE_STORAGE_READ_TIMEOUT_SECONDS", 120.0
 )
+_REMOTE_STORAGE_POOL_CONNECTIONS = _env_int("AENV_REMOTE_STORAGE_POOL_CONNECTIONS", 32)
+_REMOTE_STORAGE_POOL_MAXSIZE = _env_int("AENV_REMOTE_STORAGE_POOL_MAXSIZE", 128)
+_REMOTE_STORAGE_SESSION: Optional[requests.Session] = None
 
 
 def _is_retryable_remote_storage_error(exc: Exception) -> bool:
@@ -141,6 +145,21 @@ def _with_remote_storage_retries(operation, description: str):
                 f"retrying in {delay:.1f}s ({attempt}/{_REMOTE_STORAGE_MAX_ATTEMPTS})"
             )
             time.sleep(delay)
+
+
+def _get_remote_storage_session() -> requests.Session:
+    global _REMOTE_STORAGE_SESSION
+    if _REMOTE_STORAGE_SESSION is None:
+        session = requests.Session()
+        adapter = HTTPAdapter(
+            pool_connections=_REMOTE_STORAGE_POOL_CONNECTIONS,
+            pool_maxsize=_REMOTE_STORAGE_POOL_MAXSIZE,
+            max_retries=0,
+        )
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        _REMOTE_STORAGE_SESSION = session
+    return _REMOTE_STORAGE_SESSION
 
 
 def _load_ignore_patterns(work_dir: Path) -> list[str]:
@@ -549,6 +568,9 @@ class LocalStorage(Storage):
 
 
 class AEnvHubStorage(Storage):
+    def __init__(self, session: Optional[requests.Session] = None):
+        self.session = session or _get_remote_storage_session()
+
     def download(self, context: StorageContext) -> bool:
         """Download all files for an env from OSS to dest_url directory."""
         infos = context.infos
@@ -577,7 +599,7 @@ class AEnvHubStorage(Storage):
                 )
                 local_file = dest_dir / rel_path
                 local_file.parent.mkdir(parents=True, exist_ok=True)
-                response = requests.get(
+                response = self.session.get(
                     signed_url,
                     stream=True,
                     timeout=(
@@ -648,7 +670,7 @@ class AEnvHubStorage(Storage):
             def _upload():
                 oss_url = hub_client.apply_sign_url(name, version, file=rel_str)
                 with open(file_path, "rb") as f:
-                    response = requests.put(
+                    response = self.session.put(
                         oss_url,
                         data=f,
                         headers=headers,
