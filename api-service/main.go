@@ -53,7 +53,7 @@ func defaultBackendAddr() string {
 }
 
 func init() {
-	pflag.Int64Var(&qps, "qps", int64(100), "total qps limit")
+	pflag.Int64Var(&qps, "qps", int64(1000), "total qps limit")
 	pflag.BoolVar(&tokenEnabled, "token-enabled", false, "token validate enabled")
 	pflag.IntVar(&tokenCacheMaxEntries, "token-cache-max-entries", 1000, "Maximum number of token cache entries (default 1000)")
 	pflag.IntVar(&tokenCacheTTLMinutes, "token-cache-ttl-minutes", 1, "Token cache TTL in minutes (default 1)")

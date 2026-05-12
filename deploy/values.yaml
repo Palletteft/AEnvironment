@@ -99,6 +99,7 @@ api-service:
     create: false
   image: aenvironment/api-service:0.1.0
   imagePullPolicy: IfNotPresent
+  qps: 1000
   service:
     type: LoadBalancer
     port: 8080
