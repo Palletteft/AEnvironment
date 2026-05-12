@@ -1,5 +1,5 @@
 server
 server.log
+docker-hub.env
 tasks/
 workspace/
-

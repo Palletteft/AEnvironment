@@ -24,6 +24,9 @@ Useful environment variables:
 - `BUILD_BOT_AENV_VENV`
 - `BUILD_BOT_EXTRA_PATH`
 - `BUILD_BOT_PIPELINE_API_KEY`
+- `BUILD_BOT_DOCKER_HUB_ENV_FILE`
+  Optional Docker Hub credential file. The default production bootstrap path is
+  `/data/build-bot/source/AEnvironment/build-bot/docker-hub.env`.
 
 ## Recommended remote layout
 
@@ -72,5 +75,8 @@ Typical flow on the remote host:
 
 1. Check out or sync the `AEnvironment` repo.
 2. Copy `build-bot/build-bot.env.example` to `/data/build-bot/config/build-bot.env` and fill the secrets.
+   For authenticated Docker Hub pulls, copy `build-bot/docker-hub.env.example`
+   to `build-bot/docker-hub.env` in the `AEnvironment` checkout and fill
+   `DOCKER_HUB_USERNAME` / `DOCKER_HUB_PASSWORD`. This file is git-ignored.
 3. Run `deploy/build-bot/install.sh`.
 4. Verify with `systemctl status build-bot` and `curl http://127.0.0.1:8089/api/tasks?page=1&limit=1`.

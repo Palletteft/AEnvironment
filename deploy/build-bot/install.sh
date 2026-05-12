@@ -23,6 +23,13 @@ source "${ENV_FILE}"
 set +a
 
 BUILD_BOT_PORT="${BUILD_BOT_PORT:-8089}"
+DOCKER_HUB_ENV_FILE="${BUILD_BOT_DOCKER_HUB_ENV_FILE:-${REPO_ROOT}/build-bot/docker-hub.env}"
+if [[ -f "${DOCKER_HUB_ENV_FILE}" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "${DOCKER_HUB_ENV_FILE}"
+  set +a
+fi
 
 sudo systemctl stop "${SERVICE_NAME}" || true
 sudo env \
@@ -51,6 +58,26 @@ popd >/dev/null
 sudo install -m 0644 "${SCRIPT_DIR}/build-bot.service" "${SERVICE_TARGET}"
 sudo systemctl daemon-reload
 sudo systemctl enable "${SERVICE_NAME}"
+
+if [[ -n "${DOCKER_HUB_USERNAME:-}" && -n "${DOCKER_HUB_PASSWORD:-}" ]]; then
+  SERVICE_USER="$(awk -F= '/^User=/{print $2}' "${SCRIPT_DIR}/build-bot.service" | tail -n1)"
+  SERVICE_GROUP="$(awk -F= '/^Group=/{print $2}' "${SCRIPT_DIR}/build-bot.service" | tail -n1)"
+  SERVICE_USER="${SERVICE_USER:-root}"
+  SERVICE_GROUP="${SERVICE_GROUP:-${SERVICE_USER}}"
+  echo "Logging in to Docker Hub as root and ${SERVICE_USER}."
+  sudo install -d -m 0700 /root/.docker
+  printf '%s' "${DOCKER_HUB_PASSWORD}" | sudo docker login -u "${DOCKER_HUB_USERNAME}" --password-stdin
+  if id -u "${SERVICE_USER}" >/dev/null 2>&1; then
+    SERVICE_HOME="$(getent passwd "${SERVICE_USER}" | cut -d: -f6)"
+    if [[ -n "${SERVICE_HOME}" ]]; then
+      sudo install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${SERVICE_HOME}/.docker"
+      printf '%s' "${DOCKER_HUB_PASSWORD}" | sudo -H -u "${SERVICE_USER}" docker login -u "${DOCKER_HUB_USERNAME}" --password-stdin
+    fi
+  fi
+else
+  echo "Skipping Docker Hub login; DOCKER_HUB_USERNAME/PASSWORD were not provided."
+fi
+
 if pids="$(lsof -t -iTCP:"${BUILD_BOT_PORT}" -sTCP:LISTEN 2>/dev/null)"; then
   sudo kill ${pids} || true
   sleep 2
