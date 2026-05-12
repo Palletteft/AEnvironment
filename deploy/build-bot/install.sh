@@ -24,16 +24,6 @@ set +a
 
 BUILD_BOT_PORT="${BUILD_BOT_PORT:-8089}"
 DOCKER_HUB_ENV_FILE="${BUILD_BOT_DOCKER_HUB_ENV_FILE:-${REPO_ROOT}/build-bot/docker-hub.env}"
-DOCKER_HUB_ENV_ENC_FILE="${BUILD_BOT_DOCKER_HUB_ENV_ENC_FILE:-${DOCKER_HUB_ENV_FILE}.enc}"
-if [[ ! -f "${DOCKER_HUB_ENV_FILE}" && -f "${DOCKER_HUB_ENV_ENC_FILE}" && -n "${BUILD_BOT_DOCKER_HUB_ENV_DECRYPT_KEY:-}" ]]; then
-  install -d -m 0700 "$(dirname "${DOCKER_HUB_ENV_FILE}")"
-  printf '%s' "${BUILD_BOT_DOCKER_HUB_ENV_DECRYPT_KEY}" | \
-    openssl enc -d -aes-256-cbc -pbkdf2 -salt \
-      -in "${DOCKER_HUB_ENV_ENC_FILE}" \
-      -out "${DOCKER_HUB_ENV_FILE}" \
-      -pass stdin
-  chmod 0600 "${DOCKER_HUB_ENV_FILE}"
-fi
 if [[ -f "${DOCKER_HUB_ENV_FILE}" ]]; then
   set -a
   # shellcheck disable=SC1090
