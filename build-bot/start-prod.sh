@@ -29,6 +29,7 @@ DISK_RESUME_PERCENT="${BUILD_BOT_DISK_RESUME_PERCENT:-70}"
 GC_INTERVAL="${BUILD_BOT_GC_INTERVAL:-5m}"
 GC_IDLE_FOR="${BUILD_BOT_GC_IDLE_FOR:-1m}"
 GC_TARGET_PERCENT="${BUILD_BOT_GC_TARGET_PERCENT:-70}"
+DOCKER_POOLS_JSON="${BUILD_BOT_DOCKER_POOLS_JSON:-}"
 
 : "${BUILD_BOT_PIPELINE_API_KEY:?BUILD_BOT_PIPELINE_API_KEY is required}"
 
@@ -54,6 +55,11 @@ fi
 mkdir -p "${WORK_DIR}" "${STORE_DIR}" "${LOG_DIR}"
 export PATH="${AENV_VENV}/bin:${EXTRA_PATH}:/usr/local/bin:/usr/bin:/bin:${PATH}"
 
+EXTRA_ARGS=()
+if [[ -n "${DOCKER_POOLS_JSON}" ]]; then
+  EXTRA_ARGS+=(--docker-pools-json "${DOCKER_POOLS_JSON}")
+fi
+
 exec "${ROOT_DIR}/server" \
   --port "${PORT}" \
   --workers "${WORKERS}" \
@@ -72,4 +78,5 @@ exec "${ROOT_DIR}/server" \
   --gc-interval "${GC_INTERVAL}" \
   --gc-idle-for "${GC_IDLE_FOR}" \
   --gc-target-percent "${GC_TARGET_PERCENT}" \
+  "${EXTRA_ARGS[@]}" \
   "$@"

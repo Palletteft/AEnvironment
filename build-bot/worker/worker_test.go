@@ -175,6 +175,33 @@ func TestSubmitCanEnableSandboxTemplatePreparation(t *testing.T) {
 	}
 }
 
+func TestParseDockerPoolsJSON(t *testing.T) {
+	pools, err := ParseDockerPoolsJSON(`[{"id":"pool-1","socket":"unix:///run/docker-1.sock","work_dir":"/tmp/w1","home_dir":"/tmp/h1","workers":2}]`)
+	if err != nil {
+		t.Fatalf("ParseDockerPoolsJSON: %v", err)
+	}
+	if len(pools) != 1 {
+		t.Fatalf("pool count=%d want 1", len(pools))
+	}
+	if pools[0].ID != "pool-1" || pools[0].Socket != "unix:///run/docker-1.sock" || pools[0].Workers != 2 {
+		t.Fatalf("unexpected pool: %#v", pools[0])
+	}
+}
+
+func TestWithDockerPoolsSetsWorkerCapacity(t *testing.T) {
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithDockerPools([]DockerPool{
+		{ID: "pool-1", Socket: "unix:///run/docker-1.sock", WorkDir: t.TempDir(), Workers: 2},
+		{ID: "pool-2", Socket: "unix:///run/docker-2.sock", WorkDir: t.TempDir(), Workers: 3},
+	}))
+
+	if pool.workers != 5 {
+		t.Fatalf("workers=%d want sum of docker pool workers 5", pool.workers)
+	}
+	if len(pool.dockerPools) != 2 {
+		t.Fatalf("docker pool count=%d want 2", len(pool.dockerPools))
+	}
+}
+
 func TestSubmitRejectsWhenDiskHardLimitExceeded(t *testing.T) {
 	config := DefaultGCConfig()
 	config.DiskHardPercent = 90
@@ -216,7 +243,7 @@ func TestWorkerWaitsForDiskResumeBelowSoftLimit(t *testing.T) {
 		}
 		return DiskUsage{UsedPercent: 69, TotalBytes: 1000}, nil
 	}
-	pool.dockerPrune = func(context.Context, uint64) (string, error) {
+	pool.dockerPrune = func(context.Context, string, uint64) (string, error) {
 		gcRuns++
 		return "fake prune", nil
 	}
@@ -231,7 +258,7 @@ func TestWorkerWaitsForDiskResumeBelowSoftLimit(t *testing.T) {
 		Logs:      []string{},
 	}
 
-	if err := pool.waitForDiskCapacity(task); err != nil {
+	if err := pool.waitForDiskCapacity(task, pool.dockerPools[0]); err != nil {
 		t.Fatalf("waitForDiskCapacity: %v", err)
 	}
 	if checks != 3 {

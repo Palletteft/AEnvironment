@@ -31,6 +31,7 @@ func main() {
 	gcInterval := flag.Duration("gc-interval", worker.DefaultGCConfig().GCInterval, "Interval for central Docker GC checks")
 	gcIdleFor := flag.Duration("gc-idle-for", worker.DefaultGCConfig().GCIdleFor, "Minimum idle time before non-emergency Docker GC")
 	gcTargetPercent := flag.Int("gc-target-percent", worker.DefaultGCConfig().GCTargetPercent, "Target disk usage percent used to calculate Docker builder cache keep-storage")
+	dockerPoolsJSON := flag.String("docker-pools-json", "", "JSON array of Docker pool configs: [{\"id\":\"pool-1\",\"socket\":\"unix:///run/aenv-docker/docker-1.sock\",\"work_dir\":\"/data/build-bot/pools/1/workspace\",\"home_dir\":\"/data/build-bot/pools/1/home\",\"workers\":8}]")
 	flag.Parse()
 
 	if err := os.MkdirAll(*workDir, 0755); err != nil {
@@ -44,6 +45,13 @@ func main() {
 		options = append(options, worker.WithAutoSandboxTemplateManager(worker.NewSDKSandboxTemplateManager(*sandboxAPIKey, *sandboxAPIURL)))
 	} else {
 		log.Printf("warn: sandbox API key not configured; auto template creation will fail for envs without deploy_config.sandbox_template")
+	}
+	if *dockerPoolsJSON != "" {
+		dockerPools, err := worker.ParseDockerPoolsJSON(*dockerPoolsJSON)
+		if err != nil {
+			log.Fatalf("Invalid docker pools config: %v", err)
+		}
+		options = append(options, worker.WithDockerPools(dockerPools))
 	}
 
 	gcConfig := worker.DefaultGCConfig()
