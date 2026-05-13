@@ -28,6 +28,7 @@ func main() {
 	diskSoftPercent := flag.Int("disk-soft-percent", worker.DefaultGCConfig().DiskSoftPercent, "Disk usage percent that pauses starting queued builds")
 	diskHardPercent := flag.Int("disk-hard-percent", worker.DefaultGCConfig().DiskHardPercent, "Disk usage percent that rejects new build triggers")
 	diskResumePercent := flag.Int("disk-resume-percent", worker.DefaultGCConfig().DiskResumePercent, "Disk usage percent below which queued builds can resume")
+	postBuildGCPercent := flag.Int("post-build-gc-percent", worker.DefaultGCConfig().PostBuildGCPercent, "Disk usage percent that triggers pool-local GC after a Docker pool becomes idle")
 	gcInterval := flag.Duration("gc-interval", worker.DefaultGCConfig().GCInterval, "Interval for central Docker GC checks")
 	gcIdleFor := flag.Duration("gc-idle-for", worker.DefaultGCConfig().GCIdleFor, "Minimum idle time before non-emergency Docker GC")
 	gcTargetPercent := flag.Int("gc-target-percent", worker.DefaultGCConfig().GCTargetPercent, "Target disk usage percent used to calculate Docker builder cache keep-storage")
@@ -58,6 +59,7 @@ func main() {
 	gcConfig.DiskSoftPercent = *diskSoftPercent
 	gcConfig.DiskHardPercent = *diskHardPercent
 	gcConfig.DiskResumePercent = *diskResumePercent
+	gcConfig.PostBuildGCPercent = *postBuildGCPercent
 	gcConfig.GCInterval = *gcInterval
 	gcConfig.GCIdleFor = *gcIdleFor
 	gcConfig.GCTargetPercent = *gcTargetPercent

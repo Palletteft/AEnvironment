@@ -41,24 +41,26 @@ type DiskUsage struct {
 }
 
 type GCConfig struct {
-	DiskSoftPercent   int
-	DiskHardPercent   int
-	DiskResumePercent int
-	GCInterval        time.Duration
-	GCIdleFor         time.Duration
-	GCTargetPercent   int
-	DiskCheckInterval time.Duration
+	DiskSoftPercent    int
+	DiskHardPercent    int
+	DiskResumePercent  int
+	PostBuildGCPercent int
+	GCInterval         time.Duration
+	GCIdleFor          time.Duration
+	GCTargetPercent    int
+	DiskCheckInterval  time.Duration
 }
 
 func DefaultGCConfig() GCConfig {
 	return GCConfig{
-		DiskSoftPercent:   80,
-		DiskHardPercent:   90,
-		DiskResumePercent: 70,
-		GCInterval:        5 * time.Minute,
-		GCIdleFor:         time.Minute,
-		GCTargetPercent:   70,
-		DiskCheckInterval: 5 * time.Second,
+		DiskSoftPercent:    80,
+		DiskHardPercent:    90,
+		DiskResumePercent:  70,
+		PostBuildGCPercent: 75,
+		GCInterval:         5 * time.Minute,
+		GCIdleFor:          time.Minute,
+		GCTargetPercent:    70,
+		DiskCheckInterval:  5 * time.Second,
 	}
 }
 
@@ -122,13 +124,9 @@ type Pool struct {
 	mu              sync.RWMutex
 	cancelFuncs     map[string]context.CancelFunc
 	cancelMu        sync.Mutex
-	gcMu            sync.Mutex
 	gcConfig        GCConfig
 	diskUsage       func(string) (DiskUsage, error)
 	dockerPrune     func(context.Context, string, uint64) (string, error)
-	activeBuilds    int
-	lastBuildAt     time.Time
-	activeMu        sync.Mutex
 	stopCh          chan struct{}
 	wg              sync.WaitGroup
 	dockerPools     []*DockerPool
@@ -150,6 +148,10 @@ type DockerPool struct {
 	sem    chan struct{}
 	mu     sync.Mutex
 	active int
+
+	gcMu        sync.Mutex
+	gcRunning   bool
+	lastBuildAt time.Time
 }
 
 func WithImageSigner(signer ImageSigner) PoolOption {
@@ -234,6 +236,9 @@ func normalizeGCConfig(config *GCConfig) {
 	}
 	if config.DiskResumePercent <= 0 {
 		config.DiskResumePercent = defaults.DiskResumePercent
+	}
+	if config.PostBuildGCPercent <= 0 {
+		config.PostBuildGCPercent = defaults.PostBuildGCPercent
 	}
 	if config.GCInterval <= 0 {
 		config.GCInterval = defaults.GCInterval
@@ -453,7 +458,7 @@ func (p *Pool) runWorker(id int) {
 	}
 }
 
-func (p *Pool) acquireDockerPool(ctx context.Context) (*DockerPool, func(), error) {
+func (p *Pool) acquireDockerPool(ctx context.Context) (*DockerPool, func() bool, error) {
 	if len(p.dockerPools) == 0 {
 		return nil, nil, fmt.Errorf("no docker pools configured")
 	}
@@ -472,15 +477,30 @@ func (p *Pool) acquireDockerPool(ctx context.Context) (*DockerPool, func(), erro
 			select {
 			case pool.sem <- struct{}{}:
 				pool.mu.Lock()
+				if pool.gcRunning {
+					pool.mu.Unlock()
+					<-pool.sem
+					continue
+				}
 				pool.active++
 				pool.mu.Unlock()
-				release := func() {
+				released := false
+				release := func() bool {
+					if released {
+						return false
+					}
+					released = true
 					<-pool.sem
 					pool.mu.Lock()
 					if pool.active > 0 {
 						pool.active--
 					}
+					idle := pool.active == 0
+					if idle {
+						pool.lastBuildAt = time.Now()
+					}
 					pool.mu.Unlock()
+					return idle
 				}
 				return pool, release, nil
 			default:
@@ -531,7 +551,11 @@ func (p *Pool) processTask(workerID int, t *Task) {
 		p.failTask(t, fmt.Sprintf("docker pool scheduling failed: %v", err))
 		return
 	}
-	defer releasePool()
+	defer func() {
+		if releasePool() {
+			p.maybeRunPostBuildGC(dockerPool)
+		}
+	}()
 
 	if err := p.waitForDiskCapacity(t, dockerPool); err != nil {
 		p.failTask(t, fmt.Sprintf("disk capacity check failed: %v", err))
@@ -544,8 +568,6 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.StartedAt = &now
 	t.DockerPoolID = dockerPool.ID
 	t.mu.Unlock()
-	p.markBuildActive(1)
-	defer p.markBuildActive(-1)
 	p.persistTask(t)
 
 	timeoutDesc := "no timeout"
@@ -637,18 +659,6 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.appendLog("")
 	t.appendLog(fmt.Sprintf("━━━ Build succeeded  elapsed: %s ━━━", elapsed))
 	p.persistTask(t)
-}
-
-func (p *Pool) markBuildActive(delta int) {
-	p.activeMu.Lock()
-	defer p.activeMu.Unlock()
-	p.activeBuilds += delta
-	if p.activeBuilds < 0 {
-		p.activeBuilds = 0
-	}
-	if delta < 0 {
-		p.lastBuildAt = time.Now()
-	}
 }
 
 func (p *Pool) failTask(t *Task, msg string) {
@@ -792,35 +802,64 @@ func (p *Pool) runGCManager() {
 }
 
 func (p *Pool) maybeRunIdleGC() {
-	p.activeMu.Lock()
-	active := p.activeBuilds
-	lastBuildAt := p.lastBuildAt
-	p.activeMu.Unlock()
-	if active > 0 {
-		return
-	}
-	if !lastBuildAt.IsZero() && time.Since(lastBuildAt) < p.gcConfig.GCIdleFor {
-		return
-	}
 	for _, dockerPool := range p.dockerPools {
-		usage, err := p.currentDiskUsage(dockerPool)
-		if err != nil {
-			log.Printf("warn: disk usage check failed for docker pool %s: %v", dockerPool.ID, err)
+		active, gcRunning, lastBuildAt := dockerPool.activitySnapshot()
+		if active > 0 || gcRunning {
 			continue
 		}
-		if usage.UsedPercent < p.gcConfig.DiskSoftPercent {
+		if !lastBuildAt.IsZero() && time.Since(lastBuildAt) < p.gcConfig.GCIdleFor {
 			continue
 		}
-		if err := p.runDockerGC(nil, dockerPool, "idle-soft-limit"); err != nil {
+		if _, err := p.runDockerGCIfIdle(nil, dockerPool, "idle-soft-limit", p.gcConfig.DiskSoftPercent); err != nil {
 			log.Printf("warn: docker GC failed for docker pool %s: %v", dockerPool.ID, err)
 		}
 	}
 }
 
-func (p *Pool) runDockerGC(t *Task, dockerPool *DockerPool, reason string) error {
-	p.gcMu.Lock()
-	defer p.gcMu.Unlock()
+func (p *Pool) maybeRunPostBuildGC(dockerPool *DockerPool) {
+	if p.gcConfig.PostBuildGCPercent <= 0 {
+		return
+	}
+	if _, err := p.runDockerGCIfIdle(nil, dockerPool, "post-build-idle", p.gcConfig.PostBuildGCPercent); err != nil {
+		log.Printf("warn: post-build docker GC failed for docker pool %s: %v", dockerPool.ID, err)
+	}
+}
 
+func (p *Pool) runDockerGC(t *Task, dockerPool *DockerPool, reason string) error {
+	dockerPool.gcMu.Lock()
+	defer dockerPool.gcMu.Unlock()
+	dockerPool.beginGC()
+	defer dockerPool.finishGC()
+	return p.runDockerGCLocked(t, dockerPool, reason)
+}
+
+func (p *Pool) runDockerGCIfIdle(t *Task, dockerPool *DockerPool, reason string, threshold int) (bool, error) {
+	if dockerPool == nil || threshold <= 0 {
+		return false, nil
+	}
+	dockerPool.gcMu.Lock()
+	defer dockerPool.gcMu.Unlock()
+	if !dockerPool.tryBeginIdleGC() {
+		return false, nil
+	}
+	defer dockerPool.finishGC()
+
+	usage, err := p.currentDiskUsage(dockerPool)
+	if err != nil {
+		if t != nil {
+			t.appendLog(fmt.Sprintf("  [warn] disk usage check failed: %v", err))
+		} else {
+			log.Printf("warn: disk usage check failed for docker pool %s: %v", dockerPool.ID, err)
+		}
+		return false, nil
+	}
+	if usage.UsedPercent < threshold {
+		return false, nil
+	}
+	return true, p.runDockerGCLocked(t, dockerPool, reason)
+}
+
+func (p *Pool) runDockerGCLocked(t *Task, dockerPool *DockerPool, reason string) error {
 	if t != nil {
 		t.appendLog("")
 		t.appendLog(fmt.Sprintf("─── Maintenance: docker prune (%s, pool=%s) ───", reason, dockerPool.ID))
@@ -842,11 +881,39 @@ func (p *Pool) runDockerGC(t *Task, dockerPool *DockerPool, reason string) error
 			}
 		}
 	} else if text != "" {
-		log.Printf("docker GC: %s", truncate(text, 600))
+		log.Printf("docker GC: pool=%s reason=%s output=%s", dockerPool.ID, reason, truncate(text, 600))
 	} else {
-		log.Printf("docker GC: cleanup finished")
+		log.Printf("docker GC: pool=%s reason=%s cleanup finished", dockerPool.ID, reason)
 	}
 	return err
+}
+
+func (p *DockerPool) activitySnapshot() (int, bool, time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.active, p.gcRunning, p.lastBuildAt
+}
+
+func (p *DockerPool) beginGC() {
+	p.mu.Lock()
+	p.gcRunning = true
+	p.mu.Unlock()
+}
+
+func (p *DockerPool) tryBeginIdleGC() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.active != 0 || p.gcRunning {
+		return false
+	}
+	p.gcRunning = true
+	return true
+}
+
+func (p *DockerPool) finishGC() {
+	p.mu.Lock()
+	p.gcRunning = false
+	p.mu.Unlock()
 }
 
 func (p *Pool) currentDiskUsage(dockerPool *DockerPool) (DiskUsage, error) {

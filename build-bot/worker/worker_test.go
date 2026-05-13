@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -345,6 +346,149 @@ func TestWorkerWaitsForDiskResumeBelowSoftLimit(t *testing.T) {
 	logs := task.Snapshot().Logs
 	if len(logs) == 0 || logs[0] == "" {
 		t.Fatalf("expected disk wait log, got %#v", logs)
+	}
+}
+
+func TestPostBuildGCRunsWhenPoolIsIdleAboveThreshold(t *testing.T) {
+	config := DefaultGCConfig()
+	config.PostBuildGCPercent = 75
+	config.GCTargetPercent = 70
+	pool := NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config, WithDockerPools([]DockerPool{{
+		ID:      "pool-1",
+		Socket:  "unix:///run/docker-1.sock",
+		WorkDir: t.TempDir(),
+		Workers: 1,
+	}}))
+
+	pool.diskUsage = func(path string) (DiskUsage, error) {
+		return DiskUsage{Path: path, UsedPercent: 76, TotalBytes: 1000}, nil
+	}
+	var runs int
+	var socket string
+	var keepStorage uint64
+	pool.dockerPrune = func(_ context.Context, dockerSocket string, keep uint64) (string, error) {
+		runs++
+		socket = dockerSocket
+		keepStorage = keep
+		return "post-build prune", nil
+	}
+
+	pool.maybeRunPostBuildGC(pool.dockerPools[0])
+
+	if runs != 1 {
+		t.Fatalf("expected post-build GC to run once, got %d", runs)
+	}
+	if socket != "unix:///run/docker-1.sock" {
+		t.Fatalf("GC targeted socket %q", socket)
+	}
+	if keepStorage != 700 {
+		t.Fatalf("keepStorage=%d want 700", keepStorage)
+	}
+}
+
+func TestPostBuildGCSkipsBusyPool(t *testing.T) {
+	config := DefaultGCConfig()
+	config.PostBuildGCPercent = 75
+	pool := NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config, WithDockerPools([]DockerPool{{
+		ID:      "pool-1",
+		Socket:  "unix:///run/docker-1.sock",
+		WorkDir: t.TempDir(),
+		Workers: 2,
+	}}))
+	pool.dockerPools[0].mu.Lock()
+	pool.dockerPools[0].active = 1
+	pool.dockerPools[0].mu.Unlock()
+	pool.diskUsage = func(path string) (DiskUsage, error) {
+		return DiskUsage{Path: path, UsedPercent: 90, TotalBytes: 1000}, nil
+	}
+	var runs int
+	pool.dockerPrune = func(context.Context, string, uint64) (string, error) {
+		runs++
+		return "should not run", nil
+	}
+
+	pool.maybeRunPostBuildGC(pool.dockerPools[0])
+
+	if runs != 0 {
+		t.Fatalf("busy pool should not run post-build GC, got %d runs", runs)
+	}
+}
+
+func TestIdleGCRunsPerPoolWhileOtherPoolsAreBusy(t *testing.T) {
+	config := DefaultGCConfig()
+	config.DiskSoftPercent = 80
+	config.GCIdleFor = time.Minute
+	pool := NewPoolWithGCConfig(2, t.TempDir(), t.TempDir(), "", "", 0, config, WithDockerPools([]DockerPool{
+		{ID: "pool-1", Socket: "unix:///run/docker-1.sock", WorkDir: t.TempDir(), Workers: 1},
+		{ID: "pool-2", Socket: "unix:///run/docker-2.sock", WorkDir: t.TempDir(), Workers: 1},
+	}))
+	pool.dockerPools[0].mu.Lock()
+	pool.dockerPools[0].active = 1
+	pool.dockerPools[0].mu.Unlock()
+	pool.dockerPools[1].mu.Lock()
+	pool.dockerPools[1].lastBuildAt = time.Now().Add(-2 * time.Minute)
+	pool.dockerPools[1].mu.Unlock()
+	pool.diskUsage = func(path string) (DiskUsage, error) {
+		return DiskUsage{Path: path, UsedPercent: 85, TotalBytes: 1000}, nil
+	}
+	var sockets []string
+	pool.dockerPrune = func(_ context.Context, dockerSocket string, _ uint64) (string, error) {
+		sockets = append(sockets, dockerSocket)
+		return "idle prune", nil
+	}
+
+	pool.maybeRunIdleGC()
+
+	if len(sockets) != 1 || sockets[0] != "unix:///run/docker-2.sock" {
+		t.Fatalf("expected only idle pool-2 to run GC, got %#v", sockets)
+	}
+}
+
+func TestDockerGCRunsIndependentlyPerPool(t *testing.T) {
+	pool := NewPoolWithGCConfig(2, t.TempDir(), t.TempDir(), "", "", 0, DefaultGCConfig(), WithDockerPools([]DockerPool{
+		{ID: "pool-1", Socket: "unix:///run/docker-1.sock", WorkDir: t.TempDir(), Workers: 1},
+		{ID: "pool-2", Socket: "unix:///run/docker-2.sock", WorkDir: t.TempDir(), Workers: 1},
+	}))
+	pool.diskUsage = func(path string) (DiskUsage, error) {
+		return DiskUsage{Path: path, UsedPercent: 85, TotalBytes: 1000}, nil
+	}
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	pool.dockerPrune = func(_ context.Context, dockerSocket string, _ uint64) (string, error) {
+		started <- dockerSocket
+		<-release
+		return "pruned", nil
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	for _, dockerPool := range pool.dockerPools {
+		wg.Add(1)
+		go func(dockerPool *DockerPool) {
+			defer wg.Done()
+			errCh <- pool.runDockerGC(nil, dockerPool, "test")
+		}(dockerPool)
+	}
+
+	got := []string{}
+	timeout := time.After(time.Second)
+	for len(got) < 2 {
+		select {
+		case socket := <-started:
+			got = append(got, socket)
+		case <-timeout:
+			t.Fatalf("expected both pools to start GC independently, got %#v", got)
+		}
+	}
+	releaseOnce.Do(func() { close(release) })
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("runDockerGC: %v", err)
+		}
 	}
 }
 
