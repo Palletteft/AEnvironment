@@ -11,7 +11,7 @@
   "backend": {
     "addr": "https://compass.llm.test.shopee.io/aenv-envhub/"
   },
-  "build_bot": {
+  "aenv_build_bot": {
     "port": 8089,
     "docker_port": 2375,
     "targets": [

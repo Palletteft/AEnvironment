@@ -44,6 +44,28 @@ func TestNewBuildBotProxyNormalizesTargets(t *testing.T) {
 	}
 }
 
+func TestBuildBotProxySetTargetsReloadsPoolAndPrunesTaskRoutes(t *testing.T) {
+	proxy := NewBuildBotProxy([]string{"10.161.52.102", "10.161.52.103"})
+	proxy.recordTaskRoute("old-task", "http://10.161.52.102:8089")
+
+	proxy.SetTargets([]string{"10.161.52.104"})
+
+	if len(proxy.targets) != 1 {
+		t.Fatalf("target count=%d want 1", len(proxy.targets))
+	}
+	if got := proxy.targets[0]; got != "http://10.161.52.104:8089" {
+		t.Fatalf("target=%q want %q", got, "http://10.161.52.104:8089")
+	}
+	if got := proxy.targetForTask("old-task"); got != "" {
+		t.Fatalf("old task route=%q want empty", got)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/build-bot/tasks/old-task/stream", nil)
+	req.Header.Set(headerBuildBotTarget, "10.161.52.102")
+	if got := proxy.targetFromHeader(req); got != "" {
+		t.Fatalf("removed header target=%q want empty", got)
+	}
+}
+
 func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

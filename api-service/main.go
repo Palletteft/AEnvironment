@@ -195,6 +195,16 @@ func main() {
 	buildBotTargets := appconfig.BuildBotHTTPTargets(buildBotPort)
 	log.Printf("build-bot proxy target pool loaded: %d target(s)", len(buildBotTargets))
 	buildBotProxy := controller.NewBuildBotProxy(buildBotTargets)
+	if appconfig.CfStore != nil {
+		appconfig.CfStore.RegisterListener("aenv_build_bot", func(e appconfig.Event) {
+			if !e.IsUpdate() {
+				return
+			}
+			targets := appconfig.BuildBotHTTPTargets(buildBotPort)
+			buildBotProxy.SetTargets(targets)
+			log.Printf("build-bot proxy target pool reloaded from config center: %d target(s)", len(targets))
+		})
+	}
 	buildBotGroup := mainRouter.Group("/api/build-bot",
 		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
 		middleware.RateLimit(qps))

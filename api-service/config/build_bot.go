@@ -9,19 +9,6 @@ const (
 	DefaultBuildBotPort = 8089
 )
 
-var defaultBuildBotTargetIPs = []string{
-	"10.161.52.102",
-	"10.161.52.103",
-	"10.161.52.104",
-	"10.161.52.105",
-	"10.161.52.107",
-	"10.161.52.68",
-	"10.161.52.69",
-	"10.161.52.70",
-	"10.161.52.71",
-	"10.161.52.72",
-}
-
 func BuildBotPort(override int) int {
 	if override > 0 {
 		return override
@@ -60,5 +47,5 @@ func configuredBuildBotTargetIPs() []string {
 			return ips
 		}
 	}
-	return append([]string(nil), defaultBuildBotTargetIPs...)
+	return nil
 }

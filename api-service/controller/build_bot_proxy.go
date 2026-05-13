@@ -23,6 +23,7 @@ const headerBuildBotTarget = "AEnv-BuildBot-Target"
 
 // BuildBotProxy forwards remote build requests to a pool of build-bot workers.
 type BuildBotProxy struct {
+	targetsMu sync.RWMutex
 	targets   []string
 	targetSet map[string]struct{}
 	rngMu     sync.Mutex
@@ -33,6 +34,32 @@ type BuildBotProxy struct {
 }
 
 func NewBuildBotProxy(targets []string) *BuildBotProxy {
+	proxy := &BuildBotProxy{
+		rng:        rand.New(rand.NewSource(time.Now().UnixNano())),
+		taskRoutes: make(map[string]string),
+	}
+	proxy.SetTargets(targets)
+	return proxy
+}
+
+func (p *BuildBotProxy) SetTargets(targets []string) {
+	normalized, targetSet := normalizeBuildBotTargets(targets)
+
+	p.targetsMu.Lock()
+	p.targets = normalized
+	p.targetSet = targetSet
+	p.targetsMu.Unlock()
+
+	p.routeMu.Lock()
+	for taskID, target := range p.taskRoutes {
+		if _, ok := targetSet[target]; !ok {
+			delete(p.taskRoutes, taskID)
+		}
+	}
+	p.routeMu.Unlock()
+}
+
+func normalizeBuildBotTargets(targets []string) ([]string, map[string]struct{}) {
 	normalized := make([]string, 0, len(targets))
 	targetSet := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
@@ -50,12 +77,7 @@ func NewBuildBotProxy(targets []string) *BuildBotProxy {
 		normalized = append(normalized, normalizedTarget)
 		targetSet[normalizedTarget] = struct{}{}
 	}
-	return &BuildBotProxy{
-		targets:    normalized,
-		targetSet:  targetSet,
-		rng:        rand.New(rand.NewSource(time.Now().UnixNano())),
-		taskRoutes: make(map[string]string),
-	}
+	return normalized, targetSet
 }
 
 func (p *BuildBotProxy) RegisterRoutes(group *gin.RouterGroup) {
@@ -191,6 +213,8 @@ func (p *BuildBotProxy) targetFromHeader(r *http.Request) string {
 	if err != nil {
 		return ""
 	}
+	p.targetsMu.RLock()
+	defer p.targetsMu.RUnlock()
 	if _, ok := p.targetSet[target]; ok {
 		return target
 	}
@@ -202,6 +226,9 @@ func (p *BuildBotProxy) nextTarget() (string, error) {
 }
 
 func (p *BuildBotProxy) randomTarget(excluded map[string]struct{}) (string, error) {
+	p.targetsMu.RLock()
+	defer p.targetsMu.RUnlock()
+
 	if len(p.targets) == 0 {
 		return "", fmt.Errorf("build-bot target pool is empty")
 	}

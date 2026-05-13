@@ -89,7 +89,10 @@ func (cs *configStore) Init(globalCf interface{}) {
 			} else if e.EventType == ActionDel {
 				fmt.Printf("ignore config deleted. key=[%s]\n", jsonKey)
 			}
-			for _, cb := range cs.listeners[jsonKey] {
+			cs.listenerMu.RLock()
+			callbacks := append([]CallbackFunc(nil), cs.listeners[jsonKey]...)
+			cs.listenerMu.RUnlock()
+			for _, cb := range callbacks {
 				cb(e)
 			}
 		})

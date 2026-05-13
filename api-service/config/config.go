@@ -5,7 +5,7 @@ type ApplicationConfig struct {
 	SandboxConfig  *SandboxConfig  `json:"sandbox"`
 	BackendConfig  *BackendConfig  `json:"backend,omitempty"`
 	ScheduleConfig *ScheduleConfig `json:"schedule,omitempty"`
-	BuildBotConfig *BuildBotConfig `json:"build_bot,omitempty"`
+	BuildBotConfig *BuildBotConfig `json:"aenv_build_bot,omitempty"`
 }
 
 type RedisConfig struct {
