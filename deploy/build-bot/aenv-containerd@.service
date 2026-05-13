@@ -1,0 +1,25 @@
+[Unit]
+Description=AEnv containerd pool %i
+After=network.target dbus.service
+
+[Service]
+ExecStartPre=-/sbin/modprobe overlay
+ExecStartPre=/bin/mkdir -p /run/aenv-docker/containerd-%i /data/containerd-%i/root /run/aenv-docker/containerd-%i/state
+ExecStart=/usr/bin/containerd \
+  --config /dev/null \
+  --address /run/aenv-docker/containerd-%i/containerd.sock \
+  --root /data/containerd-%i/root \
+  --state /run/aenv-docker/containerd-%i/state \
+  --log-level info
+Type=notify
+Delegate=yes
+KillMode=process
+Restart=always
+RestartSec=5
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+OOMScoreAdjust=-999
+
+[Install]
+WantedBy=multi-user.target

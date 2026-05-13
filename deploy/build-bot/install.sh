@@ -9,6 +9,7 @@ TARGET_REPO="${BUILD_BOT_DEPLOY_REPO:-${DEPLOY_ROOT}/repo}"
 ENV_FILE="${BUILD_BOT_DEPLOY_ENV_FILE:-${DEPLOY_ROOT}/config/build-bot.env}"
 SERVICE_NAME="${BUILD_BOT_SERVICE_NAME:-build-bot.service}"
 SERVICE_TARGET="${BUILD_BOT_SERVICE_TARGET:-/etc/systemd/system/${SERVICE_NAME}}"
+BUILD_USER="${BUILD_BOT_BUILD_USER:-${SUDO_USER:-}}"
 
 mkdir -p "${DEPLOY_ROOT}/backup" "${DEPLOY_ROOT}/config" "${DEPLOY_ROOT}/log" "${DEPLOY_ROOT}/tasks" "${DEPLOY_ROOT}/workspace"
 
@@ -52,7 +53,24 @@ rsync -a --delete \
   "${REPO_ROOT}/" "${TARGET_REPO}/"
 
 pushd "${TARGET_REPO}/build-bot" >/dev/null
-GOWORK=off go build -o server .
+BUILD_OUTPUT_DIR="$(mktemp -d /tmp/build-bot-server.XXXXXX)"
+BUILD_OUTPUT="${BUILD_OUTPUT_DIR}/server"
+GO_BUILD_ENV=()
+if [[ -n "${BUILD_BOT_GOWORK:-}" ]]; then
+	GO_BUILD_ENV+=(GOWORK="${BUILD_BOT_GOWORK}")
+fi
+if [[ "${EUID}" -eq 0 && -n "${BUILD_USER}" && "${BUILD_USER}" != "root" ]] && id -u "${BUILD_USER}" >/dev/null 2>&1; then
+	echo "Building build-bot as ${BUILD_USER}."
+	chown "${BUILD_USER}" "${BUILD_OUTPUT_DIR}"
+	sudo -H -u "${BUILD_USER}" env \
+		GOCACHE="${BUILD_BOT_GO_CACHE:-/tmp/aenv-go-build-cache-${BUILD_USER}}" \
+		"${GO_BUILD_ENV[@]}" \
+		go build -o "${BUILD_OUTPUT}" .
+else
+	env "${GO_BUILD_ENV[@]}" go build -o "${BUILD_OUTPUT}" .
+fi
+install -m 0755 "${BUILD_OUTPUT}" server
+rm -rf "${BUILD_OUTPUT_DIR}"
 popd >/dev/null
 
 sudo install -m 0644 "${SCRIPT_DIR}/build-bot.service" "${SERVICE_TARGET}"

@@ -309,7 +309,17 @@ func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) (*
 	p.tasks[t.ID] = t
 	p.mu.Unlock()
 	p.persistTask(t)
-	go func() { p.queue <- t }()
+	select {
+	case p.queue <- t:
+	case <-p.stopCh:
+		p.mu.Lock()
+		delete(p.tasks, t.ID)
+		p.mu.Unlock()
+		if err := os.Remove(p.taskFile(t.ID)); err != nil && !os.IsNotExist(err) {
+			log.Printf("warn: cannot remove task %s after stopped submit: %v", t.ID, err)
+		}
+		return nil, false, fmt.Errorf("worker pool is stopping")
+	}
 	return t, true, nil
 }
 
@@ -566,8 +576,7 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	}
 	t.appendLog(fmt.Sprintf("  build dir: %s", absDir))
 	defer func() {
-		p.cleanupBuildDir(t, dockerPool.WorkDir, absDir)
-		p.persistTask(t)
+		p.cleanupBuildDirAndPersistIfActive(t, dockerPool.WorkDir, absDir)
 	}()
 
 	totalSteps := 2
@@ -700,6 +709,20 @@ func (p *Pool) cleanupBuildDir(t *Task, workDir, absDir string) {
 	t.appendLog(fmt.Sprintf("  Workspace cleaned: %s", absDir))
 }
 
+func (p *Pool) cleanupBuildDirAndPersistIfActive(t *Task, workDir, absDir string) {
+	statusBeforeCleanup := t.Snapshot().Status
+	p.cleanupBuildDir(t, workDir, absDir)
+	if isTerminalStatus(statusBeforeCleanup) {
+		t.mu.Lock()
+		if isTerminalStatus(t.Status) {
+			t.Logs = nil
+		}
+		t.mu.Unlock()
+		return
+	}
+	p.persistTask(t)
+}
+
 func (p *Pool) checkDiskHardLimit() error {
 	checked := false
 	for _, dockerPool := range p.dockerPools {
@@ -800,7 +823,7 @@ func (p *Pool) runDockerGC(t *Task, dockerPool *DockerPool, reason string) error
 
 	if t != nil {
 		t.appendLog("")
-		t.appendLog(fmt.Sprintf("─── Maintenance: docker builder prune (%s, pool=%s) ───", reason, dockerPool.ID))
+		t.appendLog(fmt.Sprintf("─── Maintenance: docker prune (%s, pool=%s) ───", reason, dockerPool.ID))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -861,12 +884,29 @@ func defaultDockerPrune(ctx context.Context, dockerSocket string, keepStorage ui
 	if keepStorage > 0 {
 		args = append(args, "--keep-storage", fmt.Sprintf("%d", keepStorage))
 	}
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	builderCmd := exec.CommandContext(ctx, "docker", args...)
 	if dockerSocket != "" {
-		cmd.Env = append(os.Environ(), "DOCKER_HOST="+dockerSocket)
+		builderCmd.Env = append(os.Environ(), "DOCKER_HOST="+dockerSocket)
 	}
-	output, err := cmd.CombinedOutput()
-	return string(output), err
+	builderOutput, builderErr := builderCmd.CombinedOutput()
+
+	systemCmd := exec.CommandContext(ctx, "docker", "system", "prune", "-af", "--volumes")
+	if dockerSocket != "" {
+		systemCmd.Env = append(os.Environ(), "DOCKER_HOST="+dockerSocket)
+	}
+	systemOutput, systemErr := systemCmd.CombinedOutput()
+
+	output := strings.TrimSpace(string(builderOutput))
+	if text := strings.TrimSpace(string(systemOutput)); text != "" {
+		if output != "" {
+			output += "\n\n"
+		}
+		output += text
+	}
+	if builderErr != nil {
+		return output, builderErr
+	}
+	return output, systemErr
 }
 
 func formatBytes(bytes uint64) string {

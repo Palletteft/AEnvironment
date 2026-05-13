@@ -1,13 +1,17 @@
 [Unit]
 Description=AEnv Docker daemon pool %i
-After=network-online.target containerd.service
-Wants=network-online.target containerd.service
+After=network-online.target aenv-containerd@%i.service
+Wants=network-online.target aenv-containerd@%i.service
 
 [Service]
 Type=notify
 ExecStartPre=/bin/mkdir -p /run/aenv-docker /data/docker-%i
 ExecStartPre=/bin/bash -lc 'ip link show aenvbr%i >/dev/null 2>&1 || ip link add name aenvbr%i type bridge; ip addr show dev aenvbr%i | grep -q "172.30.%i.1/24" || ip addr add 172.30.%i.1/24 dev aenvbr%i; ip link set aenvbr%i up'
 ExecStart=/usr/bin/dockerd \
+  --config-file=/dev/null \
+  --containerd=/run/aenv-docker/containerd-%i/containerd.sock \
+  --containerd-namespace=moby-%i \
+  --containerd-plugins-namespace=plugins.moby-%i \
   --host=unix:///run/aenv-docker/docker-%i.sock \
   --data-root=/data/docker-%i \
   --exec-root=/run/aenv-docker/exec-%i \

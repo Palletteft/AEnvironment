@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -149,6 +150,49 @@ func TestPersistTaskDropsCompletedLogsAfterWrite(t *testing.T) {
 	}
 }
 
+func TestCleanupAfterTerminalStatusDoesNotOverwritePersistedLogs(t *testing.T) {
+	storeDir := t.TempDir()
+	workDir := t.TempDir()
+	buildDir := filepath.Join(workDir, "done-task")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatalf("create build dir: %v", err)
+	}
+	now := time.Now()
+
+	pool := NewPool(1, workDir, storeDir, "", "", 0)
+	task := &Task{
+		ID:         "done-task",
+		EnvName:    "demo",
+		Version:    "1.0.0",
+		USSUrl:     "s3://demo",
+		Status:     StatusFailed,
+		CreatedAt:  now.Add(-time.Minute),
+		FinishedAt: &now,
+		Logs:       []string{"real build log", "real error"},
+		Error:      "boom",
+	}
+	pool.persistTask(task)
+
+	pool.cleanupBuildDirAndPersistIfActive(task, workDir, buildDir)
+
+	if _, err := os.Stat(buildDir); !os.IsNotExist(err) {
+		t.Fatalf("expected build dir to be removed, stat err=%v", err)
+	}
+	if got := len(task.Snapshot().Logs); got != 0 {
+		t.Fatalf("completed task logs should be dropped from memory after cleanup, got %d", got)
+	}
+	snap, err := pool.readTaskSnapshot(task.ID)
+	if err != nil {
+		t.Fatalf("read persisted task: %v", err)
+	}
+	if got := len(snap.Logs); got != 2 {
+		t.Fatalf("cleanup should not overwrite persisted terminal logs, got %d logs: %#v", got, snap.Logs)
+	}
+	if snap.Logs[0] != "real build log" || snap.Logs[1] != "real error" {
+		t.Fatalf("unexpected persisted logs: %#v", snap.Logs)
+	}
+}
+
 func TestSubmitDefaultsSandboxTemplatePreparationOff(t *testing.T) {
 	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0)
 
@@ -172,6 +216,37 @@ func TestSubmitCanEnableSandboxTemplatePreparation(t *testing.T) {
 
 	if !task.Snapshot().PrepareSandboxTemplate {
 		t.Fatalf("expected sandbox template preparation to be enabled")
+	}
+}
+
+func TestSubmitWhileStoppingRejectsWithoutPersistingTask(t *testing.T) {
+	storeDir := t.TempDir()
+	pool := NewPool(1, t.TempDir(), storeDir, "", "", 0)
+	for i := 0; i < cap(pool.queue); i++ {
+		pool.queue <- &Task{ID: "queued"}
+	}
+	close(pool.stopCh)
+
+	task, created, err := pool.Submit("demo", "1.0.0", "uss://demo")
+
+	if err == nil || err.Error() != "worker pool is stopping" {
+		t.Fatalf("expected stopping error, got %v", err)
+	}
+	if task != nil {
+		t.Fatalf("stopped pool should not return a task")
+	}
+	if created {
+		t.Fatalf("stopped pool should not report created task")
+	}
+	if got := len(pool.ListTasks()); got != 0 {
+		t.Fatalf("stopped submit should remove task from memory, got %d task(s)", got)
+	}
+	entries, err := os.ReadDir(storeDir)
+	if err != nil {
+		t.Fatalf("read store dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("stopped submit should remove persisted task, got entries %#v", entries)
 	}
 }
 
@@ -270,5 +345,49 @@ func TestWorkerWaitsForDiskResumeBelowSoftLimit(t *testing.T) {
 	logs := task.Snapshot().Logs
 	if len(logs) == 0 || logs[0] == "" {
 		t.Fatalf("expected disk wait log, got %#v", logs)
+	}
+}
+
+func TestDefaultDockerPruneRunsBuilderAndSystemPruneOnSocket(t *testing.T) {
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	dockerPath := filepath.Join(binDir, "docker")
+	script := `#!/bin/sh
+printf '%s|%s\n' "$DOCKER_HOST" "$*" >> "$DOCKER_LOG"
+if [ "$*" = "builder prune -af --keep-storage 12345" ]; then
+  echo builder-pruned
+  exit 0
+fi
+if [ "$*" = "system prune -af --volumes" ]; then
+  echo system-pruned
+  exit 0
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`
+	if err := os.WriteFile(dockerPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake docker: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DOCKER_LOG", logPath)
+
+	output, err := defaultDockerPrune(context.Background(), "unix:///run/aenv-docker/docker-1.sock", 12345)
+
+	if err != nil {
+		t.Fatalf("defaultDockerPrune: %v output=%s", err, output)
+	}
+	if !strings.Contains(output, "builder-pruned") || !strings.Contains(output, "system-pruned") {
+		t.Fatalf("expected combined prune output, got %q", output)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read docker log: %v", err)
+	}
+	log := string(data)
+	if !strings.Contains(log, "unix:///run/aenv-docker/docker-1.sock|builder prune -af --keep-storage 12345") {
+		t.Fatalf("builder prune did not target expected socket/args: %q", log)
+	}
+	if !strings.Contains(log, "unix:///run/aenv-docker/docker-1.sock|system prune -af --volumes") {
+		t.Fatalf("system prune did not target expected socket/args: %q", log)
 	}
 }
