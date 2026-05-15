@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -95,6 +96,25 @@ def _extract_docker_error(exc: Exception) -> str:
     return str(exc)
 
 
+_IMAGE_DIGEST_RE = re.compile(r"\bdigest:\s*(sha256:[0-9a-fA-F]{64})\b", re.IGNORECASE)
+
+
+def parse_image_digest_from_text(text: str) -> str:
+    """Return the pushed image digest from registry/build output, if present."""
+    match = _IMAGE_DIGEST_RE.search(text or "")
+    return match.group(1).lower() if match else ""
+
+
+def image_ref_with_digest(image_ref: str, digest: str) -> str:
+    """Replace a tag ref with a digest ref while preserving registry ports."""
+    if not image_ref or not digest or "@" in image_ref:
+        return image_ref
+    last_slash = image_ref.rfind("/")
+    last_colon = image_ref.rfind(":")
+    repo = image_ref[:last_colon] if last_colon > last_slash else image_ref
+    return f"{repo}@{digest}"
+
+
 class DockerArtifactBuilder(ArtifactBuilder):
     """Docker artifact builder for building and pushing Docker images."""
 
@@ -116,6 +136,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
         timeout = build_args.get("timeout", 600)
         self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
         self.config = config
+        self.pushed_digest_refs: dict[str, str] = {}
 
     def trigger(self, ctx: ArtifactBuildContext):
         """Trigger Docker image build and push operations.
@@ -145,7 +166,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
 
         # Push the image to registry
         if ctx.push_required:
-            self._push_image(image_name, tags)
+            self.pushed_digest_refs = self._push_image(image_name, tags)
             # Only attempt Cosign signing when a key is explicitly configured;
             # local dev machines typically don't have the signing key.
             if self.config.get("cosign_key_path"):
@@ -404,7 +425,7 @@ class DockerArtifactBuilder(ArtifactBuilder):
                 print(f"\n❌ Unexpected error during build: {e}")
                 raise
 
-    def _push_image(self, image_name: str, tags: list[str]):
+    def _push_image(self, image_name: str, tags: list[str]) -> dict[str, str]:
         """Push Docker image to registry using Docker Python API.
 
         Args:
@@ -421,15 +442,21 @@ class DockerArtifactBuilder(ArtifactBuilder):
         passwd = registry_settings.get("password", "")
         # 只有 username 和 password 都非空时才显式传 auth_config，
         # 否则让 Docker 使用 ~/.docker/config.json 中的凭证
-        auth_config = {"username": user, "password": passwd} if user and passwd else None
+        auth_config = (
+            {"username": user, "password": passwd} if user and passwd else None
+        )
+        digest_refs = {}
         for tag in tags:
             full_image_name = f"{image_name}:{tag}"
+            digest = ""
 
             print(f"Pushing Docker image: {full_image_name}")
 
             try:
                 # Push the image and process streaming response
-                push_kwargs = dict(repository=image_name, tag=tag, stream=True, decode=True)
+                push_kwargs = dict(
+                    repository=image_name, tag=tag, stream=True, decode=True
+                )
                 if auth_config:
                     push_kwargs["auth_config"] = auth_config
                 push_logs = self.docker_client.images.push(**push_kwargs)
@@ -444,13 +471,22 @@ class DockerArtifactBuilder(ArtifactBuilder):
                         raise RuntimeError(msg)
                     if "progress" in log_data and log_data.get("progress"):
                         print(f"{log_data.get('id', '')}: {log_data['progress']}")
+                    if "aux" in log_data:
+                        aux_digest = (log_data.get("aux") or {}).get("Digest", "")
+                        if aux_digest:
+                            digest = aux_digest
 
                 print(f"Successfully pushed image: {full_image_name}")
+                if digest:
+                    digest_ref = image_ref_with_digest(full_image_name, digest)
+                    digest_refs[tag] = digest_ref
+                    print(f"Pushed image digest: {digest_ref}")
 
             except Exception as e:
                 msg = _extract_docker_error(e)
                 print(f"Push failed: {msg}")
                 raise RuntimeError(msg) from e
+        return digest_refs
 
     def _cosign_sign(self, image_refs: list[str]):
         """Sign image with Cosign using tag or digest references.
@@ -564,9 +600,13 @@ class RemoteArtifactBuilder(ArtifactBuilder):
 
     def __init__(self, config: dict):
         build_bot_cfg = config.get("build_bot", {})
-        self.bot_url = (build_bot_cfg.get("url", "") or self.default_bot_url()).rstrip("/")
+        self.bot_url = (build_bot_cfg.get("url", "") or self.default_bot_url()).rstrip(
+            "/"
+        )
         self.route_target = ""
         self.config = config
+        self.pushed_digest_refs: dict[str, str] = {}
+        self._last_digest = ""
 
     @classmethod
     def default_bot_url(cls) -> str:
@@ -588,14 +628,23 @@ class RemoteArtifactBuilder(ArtifactBuilder):
 
         uss_url = (ctx.build_config or {}).get("uss_url", "")
         if not uss_url:
-            raise ValueError("ctx.build_config['uss_url'] must be set before calling RemoteBotBuilder")
+            raise ValueError(
+                "ctx.build_config['uss_url'] must be set before calling RemoteBotBuilder"
+            )
 
         # Step 1: submit task
-        payload = _json.dumps({
-            "env_name": ctx.image_name,
-            "version":  ctx.image_tag if isinstance(ctx.image_tag, str) else (ctx.image_tag[0] if ctx.image_tag else ""),
-            "uss_url":  uss_url,
-        }).encode()
+        tag = (
+            ctx.image_tag
+            if isinstance(ctx.image_tag, str)
+            else (ctx.image_tag[0] if ctx.image_tag else "")
+        )
+        payload = _json.dumps(
+            {
+                "env_name": ctx.image_name,
+                "version": tag,
+                "uss_url": uss_url,
+            }
+        ).encode()
         req = urllib.request.Request(
             f"{self.bot_url}/trigger",
             data=payload,
@@ -622,7 +671,18 @@ class RemoteArtifactBuilder(ArtifactBuilder):
         # Cosign signing is handled by the remote build_bot, which calls
         # `aenv build --push` (local type) on a machine that has docker and
         # the cosign key configured.
+        self._last_digest = ""
         self._stream_logs(task_id)
+        if self._last_digest:
+            image_name = ctx.image_name
+            if ctx.namespace:
+                image_name = f"{ctx.namespace}/{image_name}"
+            if ctx.registry:
+                image_name = f"{ctx.registry}/{image_name}"
+            self.pushed_digest_refs[tag] = image_ref_with_digest(
+                f"{image_name}:{tag}", self._last_digest
+            )
+            print(f"  Pushed image digest: {self.pushed_digest_refs[tag]}")
 
     def _stream_logs(self, task_id: str):
         import urllib.request
@@ -641,13 +701,18 @@ class RemoteArtifactBuilder(ArtifactBuilder):
                 buf = ""
                 event_type = "log"
                 for raw in resp:
-                    line = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
+                    line = (
+                        raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
+                    )
                     if line.startswith("event:"):
                         event_type = line[6:].strip()
                         continue
                     if line.startswith("data:"):
                         data = line[5:].strip()
                         if event_type == "log":
+                            digest = parse_image_digest_from_text(data)
+                            if digest:
+                                self._last_digest = digest
                             print(data)
                             sys.stdout.flush()
                         elif event_type == "status":
@@ -662,7 +727,9 @@ class RemoteArtifactBuilder(ArtifactBuilder):
                 if last_status == "failed":
                     raise RuntimeError("Remote build failed. See logs above.")
                 if last_status != "success":
-                    raise RuntimeError(f"Remote build ended with unexpected status: {last_status}")
+                    raise RuntimeError(
+                        f"Remote build ended with unexpected status: {last_status}"
+                    )
 
         except urllib.error.URLError as e:
             raise RuntimeError(f"Failed to connect to build_bot stream: {e}") from e

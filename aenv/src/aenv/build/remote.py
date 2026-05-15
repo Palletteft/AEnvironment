@@ -17,6 +17,8 @@ async def run_remote_build_async(
         RemoteArtifactBuilder,
         SANDBOX_REGISTRY_HOST,
         SANDBOX_REGISTRY_NAMESPACE,
+        image_ref_with_digest,
+        parse_image_digest_from_text,
     )
     from cli.extends.storage.storage_manager import StorageContext, load_storage
 
@@ -56,10 +58,14 @@ async def run_remote_build_async(
         task = await client.trigger_build(request.image_name, tag, uss_url)
         await _emit(emit, f"Remote build task: {task.task_id[:8]}...")
         last_status = None
+        last_digest = ""
         async for event in client.stream_task(
             task.task_id, route_target=task.route_target
         ):
             if event.event == "log":
+                digest = parse_image_digest_from_text(event.data)
+                if digest:
+                    last_digest = digest
                 await _emit(emit, event.data)
             elif event.event in {"status", "done"}:
                 last_status = event.data
@@ -71,12 +77,15 @@ async def run_remote_build_async(
     if last_status != "success":
         raise RuntimeError(f"Remote build ended with unexpected status: {last_status}")
 
+    artifact_ref = (
+        image_ref_with_digest(full_image, last_digest) if last_digest else full_image
+    )
     await asyncio.to_thread(
-        _refresh_env_artifact_at, request.config_dir, env_build_config, full_image
+        _refresh_env_artifact_at, request.config_dir, env_build_config, artifact_ref
     )
     return BuildResult(
         success=True,
-        image=full_image,
+        image=artifact_ref,
         duration=time.time() - start_time,
         task_id=task.task_id,
         route_target=task.route_target,
@@ -102,7 +111,7 @@ def _refresh_env_artifact_at(config_dir: str, env_config: Dict, artifact: str):
         raise FileNotFoundError("config.json does not exist in current directory")
 
     with open(config_path, "w+") as f:
-        artifacts = env_config.get("artifacts", [])
+        artifacts = env_config.setdefault("artifacts", [])
         image_exist_flag = False
         for arti in artifacts:
             arti_type = arti.get("type")

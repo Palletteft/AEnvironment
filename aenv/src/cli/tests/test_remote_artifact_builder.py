@@ -1,6 +1,8 @@
 from cli.extends.artifacts.artifacts_builder import (
     ArtifactBuildContext,
     RemoteArtifactBuilder,
+    image_ref_with_digest,
+    parse_image_digest_from_text,
 )
 
 
@@ -19,7 +21,23 @@ def test_remote_builder_defaults_to_api_service_build_bot(monkeypatch):
 
     builder = RemoteArtifactBuilder({"type": "remote"})
 
-    assert builder.bot_url == "https://compass.example.com/aenv-api-service/api/build-bot"
+    assert (
+        builder.bot_url == "https://compass.example.com/aenv-api-service/api/build-bot"
+    )
+
+
+def test_image_digest_helpers_preserve_registry_port():
+    digest = "sha256:" + "a" * 64
+
+    assert parse_image_digest_from_text(f"1.0.0: digest: {digest} size: 123") == digest
+    assert (
+        image_ref_with_digest("localhost:5000/ai-infra/env:1.0.0", digest)
+        == f"localhost:5000/ai-infra/env@{digest}"
+    )
+    assert (
+        image_ref_with_digest(f"localhost:5000/ai-infra/env@{digest}", digest)
+        == f"localhost:5000/ai-infra/env@{digest}"
+    )
 
 
 def test_remote_builder_keeps_proxy_route_header(monkeypatch):
@@ -127,7 +145,45 @@ def test_remote_builder_sends_route_header_to_stream(monkeypatch):
     builder.route_target = route_target
     builder._stream_logs("task-2")
 
-    assert seen["stream_url"] == "http://api.example.com/api/build-bot/tasks/task-2/stream"
+    assert (
+        seen["stream_url"] == "http://api.example.com/api/build-bot/tasks/task-2/stream"
+    )
     assert seen["stream_auth"] == _test_auth_header()
     assert seen["stream_accept"] == "text/event-stream"
     assert seen["stream_target"] == route_target
+
+
+def test_remote_builder_captures_digest_from_stream(monkeypatch):
+    import urllib.request
+
+    import cli.utils.api_helpers as api_helpers
+
+    digest = "sha256:" + "b" * 64
+
+    monkeypatch.setattr(api_helpers, "get_api_headers", lambda: {})
+
+    class FakeSSE:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def __iter__(self):
+            return iter(
+                [
+                    f"data: 1.0.0: digest: {digest} size: 123\n".encode(),
+                    b"event: done\n",
+                    b"data: success\n",
+                    b"\n",
+                ]
+            )
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: FakeSSE())
+
+    builder = RemoteArtifactBuilder(
+        {"build_bot": {"url": "http://api.example.com/api/build-bot"}}
+    )
+    builder._stream_logs("task-3")
+
+    assert builder._last_digest == digest

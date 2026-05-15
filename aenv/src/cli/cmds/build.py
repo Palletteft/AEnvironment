@@ -236,10 +236,18 @@ def build(
             except Exception as e:
                 console.print(f"[red]Daemon build failed: {e}[/red]")
                 raise click.Abort() from e
+            result_image = result.get("image", "")
+            if result_image:
+                _refresh_env_artifact(env_build_config, result_image)
+                if _is_mutable_image_ref(result_image):
+                    console.print(
+                        "[yellow]Warning: daemon returned a mutable image tag; "
+                        "same-version rebuilds may still hit sandbox runtime cache.[/yellow]"
+                    )
             console.print(
                 Panel(
                     f"[bold green]Build completed successfully![/bold green]\n"
-                    f"Image: [cyan]{result.get('image', '')}[/cyan]\n"
+                    f"Image: [cyan]{result_image}[/cyan]\n"
                     f"Tags: [yellow]{request.image_tag}[/yellow]\n"
                     f"Build Type: [magenta]remote[/magenta]\n"
                     f"Duration: [magenta]{float(result.get('duration', 0.0)):.2f}s[/magenta]",
@@ -318,6 +326,7 @@ def build(
 
     # Display build information
     tracker.start_build(image_name, image_tag, platform, build_type)
+    artifact_ref = full_image
 
     # Create progress display
     with Progress(
@@ -360,6 +369,9 @@ def build(
             with console.status("[bold green]Building Docker image..."):
                 try:
                     builder.trigger(ctx)
+                    artifact_ref = _artifact_ref_after_build(
+                        builder, full_image, image_tag, push, console
+                    )
                     if cfg.verbose:
                         tracker.log_message(
                             "Docker image built successfully", "success"
@@ -376,7 +388,7 @@ def build(
             console.print(
                 Panel(
                     f"[bold green]Build completed successfully![/bold green]\n"
-                    f"Image: [cyan]{full_image}[/cyan]\n"
+                    f"Image: [cyan]{artifact_ref}[/cyan]\n"
                     f"Tags: [yellow]{image_tag}[/yellow]\n"
                     f"Build Type: [magenta]{build_type}[/magenta]\n"
                     f"Duration: [magenta]{duration:.2f}s[/magenta]",
@@ -385,7 +397,7 @@ def build(
                 )
             )
 
-            tracker.show_build_summary(full_image, image_tag, duration, build_type)
+            tracker.show_build_summary(artifact_ref, image_tag, duration, build_type)
 
         except Exception as e:
             console.print(
@@ -398,7 +410,7 @@ def build(
             raise click.Abort()
 
     # config.json is always in current directory
-    _refresh_env_artifact(env_build_config, full_image)
+    _refresh_env_artifact(env_build_config, artifact_ref)
 
 
 def _load_env_config() -> Dict[str, Any]:
@@ -443,7 +455,7 @@ def _refresh_env_artifact(env_config, artifact):
         raise click.Abort("config.json does not exist in current directory")
 
     with open(config_path, "w+") as f:
-        artifacts = env_config.get("artifacts", [])
+        artifacts = env_config.setdefault("artifacts", [])
         image_exist_flag = False
         for arti in artifacts:
             arti_type = arti.get("type")
@@ -454,6 +466,28 @@ def _refresh_env_artifact(env_config, artifact):
         if not image_exist_flag:
             artifacts.append({"type": "image", "content": artifact})
         f.write(json.dumps(env_config, indent=4))
+
+
+def _artifact_ref_after_build(builder, tag_ref, tag, pushed, console):
+    """Prefer a digest ref captured from a successful push over the mutable tag."""
+    digest_refs = getattr(builder, "pushed_digest_refs", {}) or {}
+    digest_ref = digest_refs.get(tag)
+    if not digest_ref and len(digest_refs) == 1:
+        digest_ref = next(iter(digest_refs.values()))
+    if digest_ref:
+        return digest_ref
+    if pushed:
+        console.print(
+            "[yellow]Warning: pushed image digest could not be resolved; "
+            "config.json will keep the mutable tag, which may be cached by the sandbox runtime.[/yellow]"
+        )
+    return tag_ref
+
+
+def _is_mutable_image_ref(image_ref):
+    if not isinstance(image_ref, str) or not image_ref or "@" in image_ref:
+        return False
+    return ":" in image_ref.rsplit("/", 1)[-1]
 
 
 def _run_remote_bot_build(
@@ -535,17 +569,21 @@ def _run_remote_bot_build(
         push_required=push,
     )
     start_time = time.time()
+    bot_builder = RemoteArtifactBuilder(build_config)
     try:
-        RemoteArtifactBuilder(build_config).trigger(bot_ctx)
+        bot_builder.trigger(bot_ctx)
     except RuntimeError as e:
         console.print(f"\n[red]Remote build failed:[/red] {e}")
         raise click.Abort() from e
 
     duration = time.time() - start_time
+    artifact_ref = _artifact_ref_after_build(
+        bot_builder, full_image, tag, push, console
+    )
     console.print(
         Panel(
             f"[bold green]Build completed successfully![/bold green]\n"
-            f"Image: [cyan]{full_image}[/cyan]\n"
+            f"Image: [cyan]{artifact_ref}[/cyan]\n"
             f"Tags: [yellow]{tag}[/yellow]\n"
             f"Build Type: [magenta]remote[/magenta]\n"
             f"Duration: [magenta]{duration:.2f}s[/magenta]",
@@ -555,8 +593,8 @@ def _run_remote_bot_build(
     )
     tracker = BuildProgressTracker()
     tracker.console = console
-    tracker.show_build_summary(full_image, tag, duration, "remote")
-    _refresh_env_artifact(env_build_config, full_image)
+    tracker.show_build_summary(artifact_ref, tag, duration, "remote")
+    _refresh_env_artifact(env_build_config, artifact_ref)
 
 
 def _should_use_daemon() -> bool:

@@ -1,4 +1,5 @@
 import importlib
+import json
 
 from click.testing import CliRunner
 
@@ -36,3 +37,8 @@ def test_build_command_uses_daemon_when_enabled(monkeypatch, tmp_path):
     assert calls["request"].image_tag == "v1"
     assert calls["request"].build_type == "remote"
     assert calls["request"].config_dir == str(project.resolve())
+
+    config = json.loads((project / "config.json").read_text(encoding="utf-8"))
+    assert config["artifacts"] == [
+        {"type": "image", "content": "harbor.shopeemobile.com/ai-infra/env:v1"}
+    ]

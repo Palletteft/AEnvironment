@@ -78,6 +78,7 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
         if env_state.running() and not force:
             click.echo("❌ Environment is being prepared, use --force to overwrite")
             raise click.Abort()
+        _warn_mutable_image_artifacts(meta_data)
 
     # If buildConfig.type is "remote", the code was already uploaded to USS
     # during `aenv build`, so we can reuse the stored codeUrl directly.
@@ -113,3 +114,24 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
     click.echo(
         "✅Push successfully! Now you can get environment status with `aenv get`"
     )
+
+
+def _warn_mutable_image_artifacts(meta_data):
+    for artifact in meta_data.get("artifacts", []):
+        if artifact.get("type") != "image":
+            continue
+        image_ref = artifact.get("content", "")
+        if _is_mutable_image_ref(image_ref):
+            click.echo(
+                "⚠️  Image artifact uses a mutable tag. When rebuilding the same "
+                "environment version, prefer `aenv build --push` or set the artifact "
+                "to a repo@sha256 digest so sandbox runtime cache cannot keep the old image.",
+                err=True,
+            )
+
+
+def _is_mutable_image_ref(image_ref):
+    if not isinstance(image_ref, str) or not image_ref or "@" in image_ref:
+        return False
+    last_part = image_ref.rsplit("/", 1)[-1]
+    return ":" in last_part
