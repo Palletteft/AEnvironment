@@ -62,3 +62,79 @@ async def test_build_bot_client_streams_sse_and_sends_route_header():
         ("log", "hello"),
         ("done", "success"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_build_bot_client_poll_logs():
+    """poll_logs polls /tasks/{id}/logs?offset=N and yields BuildLogEvents."""
+    call_count = 0
+    seen_urls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        seen_urls.append(str(request.url))
+        offset_param = request.url.params.get("offset", "0")
+        log_line = f"line-{offset_param}"
+        status = "success" if call_count >= 3 else "running"
+        return httpx.Response(
+            200,
+            json={
+                "id": "task-3",
+                "status": status,
+                "logs": [log_line],
+                "log_count": int(offset_param) + 1,
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with BuildBotClient(
+        "http://api.example.com/api/build-bot",
+        transport=transport,
+    ) as client:
+        events = [
+            event
+            async for event in client.poll_logs(
+                "task-3",
+                route_target="http://10.0.0.3:8089",
+                poll_interval=0.01,
+            )
+        ]
+
+    assert len(seen_urls) >= 2
+    assert all("tasks/task-3/logs" in url and "offset=" in url for url in seen_urls)
+    log_events = [(e.event, e.data) for e in events if e.event == "log"]
+    assert ("log", "line-0") in log_events
+
+
+@pytest.mark.asyncio
+async def test_build_bot_client_poll_logs_stops_on_terminal_status():
+    """poll_logs yields done event and stops when status is success/failed."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "task-4",
+                "status": "success",
+                "logs": ["final-line"],
+                "log_count": 1,
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with BuildBotClient(
+        "http://api.example.com/api/build-bot",
+        transport=transport,
+    ) as client:
+        events = [
+            event
+            async for event in client.poll_logs(
+                "task-4", poll_interval=0.01
+            )
+        ]
+
+    assert [(e.event, e.data) for e in events] == [
+        ("log", "final-line"),
+        ("done", "success"),
+    ]

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import AsyncIterator, Mapping, Optional
@@ -109,6 +110,42 @@ class BuildBotClient:
                     event = "log"
                 elif line == "":
                     event = "log"
+
+    async def poll_logs(
+        self,
+        task_id: str,
+        *,
+        route_target: str = "",
+        poll_interval: float = 1.0,
+    ) -> AsyncIterator[BuildLogEvent]:
+        """Poll task logs via /tasks/{id}/logs?offset=N (short HTTP requests).
+
+        Unlike stream_task (long-lived SSE), each poll is a quick request/response,
+        so the api-service reverse proxy does NOT hold a connection open.
+        """
+        client = await self._ensure_client()
+        offset = 0
+        headers = {}
+        if route_target:
+            headers[ROUTE_HEADER] = route_target
+        while True:
+            response = await client.get(
+                f"{self.base_url}/tasks/{task_id}/logs",
+                params={"offset": str(offset)},
+                headers=headers or None,
+            )
+            response.raise_for_status()
+            data = response.json()
+            logs: list[str] = data.get("logs", [])
+            status: str = data.get("status", "")
+            for line in logs:
+                yield BuildLogEvent(event="log", data=line)
+            offset += len(logs)
+            if status in ("success", "failed"):
+                yield BuildLogEvent(event="done", data=status)
+                return
+            yield BuildLogEvent(event="status", data=status)
+            await asyncio.sleep(poll_interval)
 
     async def wait_task(self, task: BuildTask) -> str:
         last_status = None
