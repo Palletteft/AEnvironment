@@ -27,6 +27,7 @@ const (
 )
 
 const (
-	LogFilePath  = "./log/app.log"
-	LogLevelInfo = "INFO"
+	DefaultLogDir      = "/data/log"
+	DefaultLogFileName = "app.log"
+	LogLevelInfo       = "INFO"
 )

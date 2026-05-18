@@ -18,6 +18,7 @@ package config
 
 type AEnvConfig struct {
 	ServiceAPIKey string `json:"service_api_key"`
+	LogDir        string `json:"log_dir,omitempty"`
 }
 
 type ApplicationConfig struct {

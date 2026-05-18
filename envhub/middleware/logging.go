@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,19 +29,19 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
-// InitLogger initializes zap logger with log rotation
-func InitLogger() *zap.Logger {
+// InitLogger initializes zap logger with log rotation.
+func InitLogger(logFilePath string) *zap.Logger {
 	// Console encoder
 	consoleEncoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
 	// File encoder (JSON format)
 	fileEncoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
 	// Lumberjack log rotation configuration
 	logWriter := zapcore.AddSync(&lumberjack.Logger{
-		Filename:   "./log/app.log/info.log", // Log file path
-		MaxSize:    100,                      // Maximum size of each log file (MB)
-		MaxBackups: 30,                       // Maximum number of old files to retain
-		MaxAge:     0,                        // Maximum number of days to retain old files (0 means forever)
-		Compress:   false,                    // Whether to compress old files
+		Filename:   filepath.Join(filepath.Dir(logFilePath), "info.log"), // Log file path
+		MaxSize:    100,                                                  // Maximum size of each log file (MB)
+		MaxBackups: 30,                                                   // Maximum number of old files to retain
+		MaxAge:     0,                                                    // Maximum number of days to retain old files (0 means forever)
+		Compress:   false,                                                // Whether to compress old files
 	})
 	// Console output (stdout)
 	consoleDebugging := zapcore.Lock(os.Stdout)
