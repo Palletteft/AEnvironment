@@ -59,8 +59,8 @@ async def run_remote_build_async(
         await _emit(emit, f"Remote build task: {task.task_id[:8]}...")
         last_status = None
         last_digest = ""
-        async for event in client.stream_task(
-            task.task_id, route_target=task.route_target
+        async for event in client.poll_logs(
+            task.task_id, route_target=task.route_target, poll_interval=1.0
         ):
             if event.event == "log":
                 digest = parse_image_digest_from_text(event.data)
