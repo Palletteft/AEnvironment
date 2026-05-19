@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import re
+import subprocess
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -137,6 +139,14 @@ class DockerArtifactBuilder(ArtifactBuilder):
         self.docker_client = docker.DockerClient(base_url=sock_address, timeout=timeout)
         self.config = config
         self.pushed_digest_refs: dict[str, str] = {}
+        # Build backend selection: cli-buildkit uses `docker buildx build --push`,
+        # which bypasses containerd CreateDiff during push.
+        # Priority: env var > config field > default ("docker-py")
+        self.build_backend = (
+            os.environ.get("AENV_DOCKER_BUILD_BACKEND")
+            or build_args.get("backend")
+            or "docker-py"
+        )
 
     def trigger(self, ctx: ArtifactBuildContext):
         """Trigger Docker image build and push operations.
@@ -161,7 +171,10 @@ class DockerArtifactBuilder(ArtifactBuilder):
         image_name = self._get_image_name(ctx)
         tags = self._get_image_tags(ctx)
 
-        # Build the Docker image
+        if self.build_backend == "cli-buildkit":
+            self._build_and_push_with_buildx(ctx)
+            return
+
         self._build_image(dockerfile_path, image_name, ctx.platform, tags, ctx.work_dir)
 
         # Push the image to registry
@@ -487,6 +500,151 @@ class DockerArtifactBuilder(ArtifactBuilder):
                 print(f"Push failed: {msg}")
                 raise RuntimeError(msg) from e
         return digest_refs
+
+    def _build_and_push_with_buildx(self, ctx: ArtifactBuildContext):
+        """Build and push using ``docker buildx build --push``.
+
+        This entirely bypasses the docker-py SDK and containerd's CreateDiff
+        during push. The image is assembled in BuildKit's content-addressed
+        store and pushed directly to the registry — no local containerd
+        snapshotter involvement.
+        """
+        dockerfile_path = self._get_dockerfile_path(ctx)
+        image_name = self._get_image_name(ctx)
+        tags = self._get_image_tags(ctx)
+
+        cmd = [
+            "docker", "buildx", "build",
+            "--push",
+        ]
+        for tag in tags:
+            cmd.extend(["-t", f"{image_name}:{tag}"])
+        if ctx.platform:
+            cmd.extend(["--platform", ctx.platform])
+        cmd.extend(["-f", dockerfile_path, ctx.work_dir])
+
+        print(f"🐳 Building + pushing via buildx: {image_name}:{tags}")
+        print("─" * 80)
+        sys.stdout.flush()
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        digest = ""
+        for line in proc.stdout:
+            print(line, end="")
+            sys.stdout.flush()
+            # buildx prints "digest: sha256:..." on stderr (captured in stdout
+            # since we merged stderr into stdout).  Parse it for cosign.
+            d = parse_image_digest_from_text(line)
+            if d:
+                digest = d
+
+        retcode = proc.wait()
+        print("─" * 80)
+        if retcode != 0:
+            raise RuntimeError(
+                f"buildx build --push failed (exit {retcode})"
+            )
+        print(f"✅ Successfully built and pushed: {image_name}:{tags}")
+
+        self.pushed_digest_refs = {}
+        for tag in tags:
+            ref = image_ref_with_digest(f"{image_name}:{tag}", digest)
+            if ref:
+                self.pushed_digest_refs[tag] = ref
+                print(f"  Pushed image digest: {ref}")
+
+    def _build_and_push_with_buildx(self, ctx: ArtifactBuildContext):
+        """Build and push in one step using ``docker buildx build --push``.
+
+        This bypasses containerd ``CreateDiff`` during push because BuildKit
+        pushes layers directly from its content-addressed store, avoiding the
+        overlayfs-mount-to-tar-diff path that fails under high concurrency.
+
+        Steps:
+        1. Spawn ``docker buildx build --push`` as a subprocess
+        2. Stream stdout in real time
+        3. Extract the pushed digest from buildx output
+        4. Sign with cosign if configured
+        5. Remove local image cache if requested
+        """
+        dockerfile_path = self._get_dockerfile_path(ctx)
+        image_name = self._get_image_name(ctx)
+        tags = self._get_image_tags(ctx)
+        dockerfile_name = Path(dockerfile_path).name
+        build_context = ctx.work_dir or str(Path(dockerfile_path).parent)
+
+        for tag in tags:
+            full_image_name = f"{image_name}:{tag}"
+            print(f"🐳 Building and pushing (buildx) Docker image: {full_image_name}")
+            print("─" * 80)
+
+            cmd = [
+                "docker", "buildx", "build", "--push",
+                "-f", dockerfile_name,
+                "-t", full_image_name,
+            ]
+            if ctx.platform:
+                cmd.extend(["--platform", ctx.platform])
+            cmd.append(build_context)
+
+            last_digest = ""
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+
+                for line in iter(process.stdout.readline, ""):
+                    line_stripped = line.rstrip()
+                    if line_stripped:
+                        print(f"   {line_stripped}")
+                        sys.stdout.flush()
+                    d = parse_image_digest_from_text(line)
+                    if d:
+                        last_digest = d
+
+                exit_code = process.wait()
+                if exit_code != 0:
+                    raise RuntimeError(
+                        f"buildx build --push failed for {full_image_name} "
+                        f"(exit {exit_code})"
+                    )
+
+                print("\n" + "─" * 80)
+                print(f"✅ Successfully built and pushed image: {full_image_name}")
+
+                if last_digest:
+                    digest_ref = image_ref_with_digest(full_image_name, last_digest)
+                    self.pushed_digest_refs[tag] = digest_ref
+                    print(f"   📝 Pushed digest: {digest_ref}")
+
+            except FileNotFoundError:
+                raise RuntimeError(
+                    "docker command not found. Ensure Docker is installed "
+                    "and available in PATH."
+                ) from None
+            except Exception as e:
+                print(f"\n❌ buildx build --push failed: {e}")
+                raise
+
+        # Cosign signing (same as the docker-py path)
+        if ctx.push_required and self.config.get("cosign_key_path"):
+            image_refs = [f"{image_name}:{tag}" for tag in tags]
+            self._cosign_sign(image_refs)
+
+        # Remove local cache if requested
+        if ctx.remove_after_push:
+            self._remove_local_image(image_name, tags)
 
     def _cosign_sign(self, image_refs: list[str]):
         """Sign image with Cosign using tag or digest references.
