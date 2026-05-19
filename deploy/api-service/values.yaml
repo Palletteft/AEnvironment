@@ -64,7 +64,3 @@ tolerations: {}
 
 # Cleanup service configuration
 cleanupInterval: "5m"
-
-logging:
-  apiServiceLogPath: /data/log/api-service.log
-  mcpLogPath: /data/log/api-service-mcp.log

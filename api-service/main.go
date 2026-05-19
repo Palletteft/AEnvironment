@@ -43,8 +43,6 @@ var (
 	tokenCacheTTLMinutes int
 	cleanupInterval      string
 	buildBotPort         int
-	logPath              string
-	mcpLogPath           string
 )
 
 func defaultBackendAddr() string {
@@ -62,8 +60,6 @@ func init() {
 
 	pflag.StringVar(&cleanupInterval, "cleanup-interval", "5m", "Cleanup service interval (e.g., 5m, 1h)")
 	pflag.IntVar(&buildBotPort, "build-bot-port", 0, "Build-bot worker HTTP port override")
-	pflag.StringVar(&logPath, "log-path", "/data/log/api-service.log", "Main API log file path")
-	pflag.StringVar(&mcpLogPath, "mcp-log-path", "/data/log/api-service-mcp.log", "MCP gateway log file path")
 }
 
 func healthChecker(c *gin.Context) {
@@ -84,7 +80,7 @@ func main() {
 	mainRouter.Use(middleware.MetricsMiddleware())
 
 	// Initialize logger
-	logger := middleware.InitLogger(logPath)
+	logger := middleware.InitLogger("")
 	defer func() {
 		if err := logger.Sync(); err != nil {
 			log.Printf("Failed to sync logger: %v", err)
@@ -215,7 +211,7 @@ func main() {
 	buildBotProxy.RegisterRoutes(buildBotGroup)
 
 	// MCP dedicated routing engine
-	mcpLogger := middleware.InitLogger(mcpLogPath)
+	mcpLogger := middleware.InitLogger("./log/api-service-mcp.log")
 	mcpRouter := gin.New()
 	mcpRouter.Use(gin.Recovery())
 	mcpRouter.Use(middleware.LoggingMiddleware(mcpLogger))

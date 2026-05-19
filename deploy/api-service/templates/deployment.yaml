@@ -42,10 +42,6 @@ spec:
             - {{ include "api-service.qps" . | quote }}
             - --cleanup-interval
             - {{ .Values.cleanupInterval }}
-            - --log-path
-            - {{ .Values.logging.apiServiceLogPath | quote }}
-            - --mcp-log-path
-            - {{ .Values.logging.mcpLogPath | quote }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
