@@ -47,7 +47,6 @@ var (
 	templateId     string
 	callbackURL    string
 	apiServiceAddr string
-	logDirOverride string
 )
 
 func defaultAPIServiceAddr() string {
@@ -64,7 +63,6 @@ func init() {
 	pflag.StringVar(&templateId, "template-id", "", "Template ID for pipeline or workflow (optional)")
 	pflag.StringVar(&callbackURL, "callback-url", "", "Callback URL to notify after operation completion (optional)")
 	pflag.StringVar(&apiServiceAddr, "api-service-addr", defaultAPIServiceAddr(), "api-service address for tools discovery (optional, e.g. http://localhost:8080)")
-	pflag.StringVar(&logDirOverride, "log-dir", "", "Log directory override, defaults to aenv_config.log_dir or /data/log")
 }
 
 func main() {
@@ -193,10 +191,7 @@ func main() {
 }
 
 func resolveLogFilePath() string {
-	logDir := strings.TrimSpace(logDirOverride)
-	if logDir == "" {
-		logDir = strings.TrimSpace(config.AppCf.AEnvConfig.LogDir)
-	}
+	logDir := strings.TrimSpace(config.AppCf.AEnvConfig.LogDir)
 	if logDir == "" {
 		logDir = constant.DefaultLogDir
 	}
