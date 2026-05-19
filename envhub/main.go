@@ -26,7 +26,6 @@ import (
 	"envhub/utils/common"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -69,15 +68,13 @@ func main() {
 	// Parse command line arguments
 	pflag.Parse()
 
-	config.Init()
-
-	logFilePath := resolveLogFilePath()
-	err := log.InitLoggerWithFile(logFilePath)
+	err := log.InitLoggerWithFile(constant.LogFilePath)
 	if err != nil {
 		panic(err)
 	}
 	tracing.Init()
 
+	config.Init()
 	err = dal.Init()
 	if err != nil {
 		panic(err)
@@ -138,7 +135,7 @@ func main() {
 		r.Use(middleware.MetricsMiddleware(metrics))
 		r.Use(middleware.TraceMiddleware())
 		// Initialize logger
-		logger := middleware.InitLogger(logFilePath)
+		logger := middleware.InitLogger()
 		defer func() {
 			if err := logger.Sync(); err != nil {
 				log.Infof("Failed to sync logger: %v", err)
@@ -188,14 +185,6 @@ func main() {
 
 	// Block main goroutine
 	select {}
-}
-
-func resolveLogFilePath() string {
-	logDir := strings.TrimSpace(config.AppCf.AEnvConfig.LogDir)
-	if logDir == "" {
-		logDir = constant.DefaultLogDir
-	}
-	return filepath.Join(logDir, constant.DefaultLogFileName)
 }
 
 func newEnvStorage(backend string) (service.EnvStorage, error) {
