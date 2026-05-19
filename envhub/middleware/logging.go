@@ -33,7 +33,9 @@ func InitLogger() *zap.Logger {
 	// Console encoder
 	consoleEncoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
 	// File encoder (JSON format)
-	fileEncoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	fileEncoderConfig := zap.NewProductionEncoderConfig()
+	fileEncoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout("2006-01-02T15:04:05.000Z07:00")
+	fileEncoder := zapcore.NewJSONEncoder(fileEncoderConfig)
 	// Lumberjack log rotation configuration
 	logWriter := zapcore.AddSync(&lumberjack.Logger{
 		Filename:   "./log/app.log/info.log", // Log file path
