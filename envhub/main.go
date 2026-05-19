@@ -195,11 +195,7 @@ func main() {
 func resolveLogFilePath() string {
 	logDir := strings.TrimSpace(logDirOverride)
 	if logDir == "" {
-		if common.Env() == "dev" {
-			logDir = constant.DefaultLocalLogDir
-		} else {
-			logDir = strings.TrimSpace(config.AppCf.AEnvConfig.LogDir)
-		}
+		logDir = strings.TrimSpace(config.AppCf.AEnvConfig.LogDir)
 	}
 	if logDir == "" {
 		logDir = constant.DefaultLogDir
