@@ -128,8 +128,8 @@ func createAutoSandboxTemplate(client sandboxTemplateClient, spec AutoSandboxTem
 		RefImage:        spec.RefImage,
 		CpuCount:        cpuCount,
 		MemoryMb:        memoryMB,
-		Port:            defaultSandboxTemplatePort,
-		HealthCheckPort: defaultSandboxTemplatePort,
+		Port:            normalizeSandboxTemplatePort(spec.Port),
+		HealthCheckPort: normalizeSandboxTemplatePort(spec.Port),
 		WarmUpReplica:   defaultSandboxTemplateWarmUpReplica,
 		TtlSeconds:      0,
 	})
@@ -250,6 +250,13 @@ func parseSandboxMemoryMB(raw string) (int32, error) {
 		return 0, fmt.Errorf("memory value is out of range")
 	}
 	return int32(total), nil
+}
+
+func normalizeSandboxTemplatePort(port uint32) uint32 {
+	if port == 0 {
+		return defaultSandboxTemplatePort
+	}
+	return port
 }
 
 func isSandboxTemplateNotFoundError(err error) bool {

@@ -125,9 +125,14 @@ func TestEnsureAutoSandboxTemplateMarksUserTemplateReusable(t *testing.T) {
 	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(manager))
 	task := &Task{}
 	env := &buildEnvDetail{
-		Name:         "demo",
-		Version:      "1.0.0",
-		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl", "cpu": "2C", "memory": "4Gi"},
+		Name:    "demo",
+		Version: "1.0.0",
+		DeployConfig: map[string]interface{}{
+			"sandbox_template": "custom-tpl",
+			"cpu":              "2C",
+			"memory":           "4Gi",
+			"service":          map[string]interface{}{"port": 8081},
+		},
 	}
 
 	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err != nil {
@@ -137,7 +142,7 @@ func TestEnsureAutoSandboxTemplateMarksUserTemplateReusable(t *testing.T) {
 		t.Fatalf("expected 1 template call, got %d", len(manager.specs))
 	}
 	spec := manager.specs[0]
-	if spec.Name != "custom-tpl" || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
+	if spec.Name != "custom-tpl" || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" || spec.Port != 8081 {
 		t.Fatalf("unexpected custom template spec: %#v", spec)
 	}
 	if !spec.ReuseExistingTemplate {
@@ -154,7 +159,7 @@ func TestEnsureAutoSandboxTemplateBuildsSpec(t *testing.T) {
 	env := &buildEnvDetail{
 		Name:         "demo",
 		Version:      "1.0.0",
-		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi", "service": map[string]interface{}{"port": 9001}},
 	}
 
 	image := "harbor.example.com/demo:1.0.0"
@@ -165,8 +170,31 @@ func TestEnsureAutoSandboxTemplateBuildsSpec(t *testing.T) {
 		t.Fatalf("expected 1 auto template call, got %d", len(manager.specs))
 	}
 	spec := manager.specs[0]
-	if spec.Name != "aenv-demo-1-0-0" || spec.RefImage != image || spec.CPU != "2C" || spec.Memory != "4Gi" {
+	if spec.Name != "aenv-demo-1-0-0" || spec.RefImage != image || spec.CPU != "2C" || spec.Memory != "4Gi" || spec.Port != 9001 {
 		t.Fatalf("unexpected auto template spec: %#v", spec)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateDefaultsPortWhenServicePortMissing(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAutoSandboxTemplateManager{}
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(manager))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
+	}
+
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err != nil {
+		t.Fatalf("ensureAutoSandboxTemplate returned error: %v", err)
+	}
+	if len(manager.specs) != 1 {
+		t.Fatalf("expected 1 auto template call, got %d", len(manager.specs))
+	}
+	if got := manager.specs[0].Port; got != defaultSandboxTemplatePort {
+		t.Fatalf("expected default template port %d, got %d", defaultSandboxTemplatePort, got)
 	}
 }
 
