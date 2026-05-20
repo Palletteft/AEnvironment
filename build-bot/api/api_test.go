@@ -51,7 +51,7 @@ func TestTriggerCanEnableSandboxTemplatePreparation(t *testing.T) {
 	}
 }
 
-func TestTriggerReturnsInsufficientStorageOnDiskHardLimit(t *testing.T) {
+func TestTriggerAcceptsAtDiskHardLimit(t *testing.T) {
 	config := worker.DefaultGCConfig()
 	config.DiskHardPercent = 90
 	pool := worker.NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config)
@@ -65,10 +65,11 @@ func TestTriggerReturnsInsufficientStorageOnDiskHardLimit(t *testing.T) {
 	resp := httptest.NewRecorder()
 	server.mux.ServeHTTP(resp, req)
 
-	if resp.Code != http.StatusInsufficientStorage {
-		t.Fatalf("trigger status=%d body=%s", resp.Code, resp.Body.String())
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("trigger should accept at disk hard limit, got status=%d body=%s", resp.Code, resp.Body.String())
 	}
-	if !strings.Contains(resp.Body.String(), worker.ErrDiskHardLimit.Error()) {
-		t.Fatalf("response should mention hard limit, body=%s", resp.Body.String())
+	tasks := pool.ListTasks()
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task queued, got %d", len(tasks))
 	}
 }

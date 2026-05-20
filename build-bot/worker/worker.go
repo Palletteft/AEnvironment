@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -30,8 +29,6 @@ const (
 	StatusSuccess TaskStatus = "success"
 	StatusFailed  TaskStatus = "failed"
 )
-
-var ErrDiskHardLimit = errors.New("build-bot disk usage exceeds hard limit")
 
 type DiskUsage struct {
 	Path        string
@@ -203,7 +200,7 @@ func NewPoolWithGCConfig(workers int, workDir, storeDir, envhubBase, pipelineAPI
 		envhubBase:     envhubBase,
 		pipelineAPIKey: pipelineAPIKey,
 		taskTimeout:    taskTimeout,
-		queue:          make(chan *Task, 200),
+		queue:          make(chan *Task, 5000),
 		tasks:          make(map[string]*Task),
 		cancelFuncs:    make(map[string]context.CancelFunc),
 		gcConfig:       gcConfig,
@@ -295,9 +292,6 @@ func (p *Pool) Submit(envName, version, ussURL string, opts ...SubmitOptions) (*
 	var options SubmitOptions
 	if len(opts) > 0 {
 		options = opts[0]
-	}
-	if err := p.checkDiskHardLimit(); err != nil {
-		return nil, false, err
 	}
 
 	t := &Task{
@@ -731,24 +725,6 @@ func (p *Pool) cleanupBuildDirAndPersistIfActive(t *Task, workDir, absDir string
 		return
 	}
 	p.persistTask(t)
-}
-
-func (p *Pool) checkDiskHardLimit() error {
-	checked := false
-	for _, dockerPool := range p.dockerPools {
-		usage, err := p.currentDiskUsage(dockerPool)
-		if err != nil {
-			continue
-		}
-		checked = true
-		if usage.UsedPercent < p.gcConfig.DiskHardPercent {
-			return nil
-		}
-	}
-	if checked {
-		return fmt.Errorf("%w: all docker pools are at or above hard=%d%%", ErrDiskHardLimit, p.gcConfig.DiskHardPercent)
-	}
-	return nil
 }
 
 func (p *Pool) waitForDiskCapacity(t *Task, dockerPool *DockerPool) error {

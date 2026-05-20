@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,7 +277,7 @@ func TestWithDockerPoolsSetsWorkerCapacity(t *testing.T) {
 	}
 }
 
-func TestSubmitRejectsWhenDiskHardLimitExceeded(t *testing.T) {
+func TestSubmitSucceedsAtDiskHardLimit(t *testing.T) {
 	config := DefaultGCConfig()
 	config.DiskHardPercent = 90
 	pool := NewPoolWithGCConfig(1, t.TempDir(), t.TempDir(), "", "", 0, config)
@@ -288,17 +287,20 @@ func TestSubmitRejectsWhenDiskHardLimitExceeded(t *testing.T) {
 
 	task, created, err := pool.Submit("demo", "1.0.0", "uss://demo")
 
-	if !errors.Is(err, ErrDiskHardLimit) {
-		t.Fatalf("expected ErrDiskHardLimit, got %v", err)
+	if err != nil {
+		t.Fatalf("expected Submit to succeed at hard limit, got err=%v", err)
 	}
-	if task != nil {
-		t.Fatalf("hard limit should not create task")
+	if task == nil {
+		t.Fatalf("Submit should create a task even at hard limit")
 	}
-	if created {
-		t.Fatalf("hard limit should not report created task")
+	if !created {
+		t.Fatalf("Submit should report created=true")
 	}
-	if got := len(pool.ListTasks()); got != 0 {
-		t.Fatalf("hard limit should not persist task, got %d tasks", got)
+	if task.Status != StatusPending {
+		t.Fatalf("task status=%s want pending", task.Status)
+	}
+	if got := len(pool.ListTasks()); got != 1 {
+		t.Fatalf("expected 1 task, got %d", got)
 	}
 }
 

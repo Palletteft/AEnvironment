@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -69,11 +68,7 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		PrepareSandboxTemplate: req.PrepareSandboxTemplate,
 	})
 	if err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, worker.ErrDiskHardLimit) {
-			code = http.StatusInsufficientStorage
-		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	message := "build task queued"
