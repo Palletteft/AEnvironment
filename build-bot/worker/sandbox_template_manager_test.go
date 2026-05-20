@@ -51,7 +51,6 @@ func TestEnsureAutoSandboxTemplateReusesExistingUserTemplate(t *testing.T) {
 		RefImage:              "harbor.example.com/new:1.0.0",
 		CPU:                   "2",
 		Memory:                "4Gi",
-		Port:                  8081,
 		ReuseExistingTemplate: true,
 	}
 
@@ -80,7 +79,6 @@ func TestEnsureAutoSandboxTemplateCreatesMissingUserTemplateWithWarmPoolAndDeact
 		RefImage:              "harbor.example.com/new:1.0.0",
 		CPU:                   "2",
 		Memory:                "4Gi",
-		Port:                  8081,
 		ReuseExistingTemplate: true,
 	}
 
@@ -98,12 +96,6 @@ func TestEnsureAutoSandboxTemplateCreatesMissingUserTemplateWithWarmPoolAndDeact
 	}
 	if got := client.created[0].WarmUpReplica; got != defaultSandboxTemplateWarmUpReplica {
 		t.Fatalf("expected warm-up replica %d, got %d", defaultSandboxTemplateWarmUpReplica, got)
-	}
-	if got := client.created[0].Port; got != 8081 {
-		t.Fatalf("expected port 8081, got %d", got)
-	}
-	if got := client.created[0].HealthCheckPort; got != 8081 {
-		t.Fatalf("expected health check port 8081, got %d", got)
 	}
 	if len(client.statusChanges) != 1 || client.statusChanges[0] != sandboxtemplate.TemplateStatusDeactivated {
 		t.Fatalf("expected created template to be deactivated after warm-up, got: %#v", client.statusChanges)
@@ -124,7 +116,6 @@ func TestEnsureAutoSandboxTemplateCreatesAutoTemplateWithWarmPoolAndDeactivation
 		RefImage: "harbor.example.com/demo:1.0.0",
 		CPU:      "1",
 		Memory:   "1Gi",
-		Port:     9001,
 	}
 
 	if err := manager.EnsureAutoSandboxTemplate(context.Background(), &Task{}, spec); err != nil {
@@ -139,12 +130,6 @@ func TestEnsureAutoSandboxTemplateCreatesAutoTemplateWithWarmPoolAndDeactivation
 	}
 	if created.WarmUpReplica != defaultSandboxTemplateWarmUpReplica {
 		t.Fatalf("expected warm-up replica %d, got %d", defaultSandboxTemplateWarmUpReplica, created.WarmUpReplica)
-	}
-	if created.Port != 9001 {
-		t.Fatalf("expected port 9001, got %d", created.Port)
-	}
-	if created.HealthCheckPort != 9001 {
-		t.Fatalf("expected health check port 9001, got %d", created.HealthCheckPort)
 	}
 	if len(client.statusChanges) != 1 || client.statusChanges[0] != sandboxtemplate.TemplateStatusDeactivated {
 		t.Fatalf("expected created template to be deactivated after warm-up, got: %#v", client.statusChanges)

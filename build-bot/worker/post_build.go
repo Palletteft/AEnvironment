@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -61,7 +60,6 @@ type AutoSandboxTemplateSpec struct {
 	RefImage              string
 	CPU                   string
 	Memory                string
-	Port                  uint32
 	ReuseExistingTemplate bool
 }
 
@@ -190,7 +188,6 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 		RefImage:              image,
 		CPU:                   deployConfigString(env.DeployConfig, "cpu"),
 		Memory:                deployConfigString(env.DeployConfig, "memory"),
-		Port:                  deployConfigServicePort(env.DeployConfig),
 		ReuseExistingTemplate: reuseExisting,
 	}
 	if strings.TrimSpace(spec.CPU) == "" {
@@ -201,7 +198,7 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 	}
 
 	t.appendLog(fmt.Sprintf("  Auto template: %s", spec.Name))
-	t.appendLog(fmt.Sprintf("  CPU: %s  Memory: %s  Port: %d  HealthCheckPort: %d  WarmUpReplica: 1", spec.CPU, spec.Memory, spec.Port, spec.Port))
+	t.appendLog(fmt.Sprintf("  CPU: %s  Memory: %s  WarmUpReplica: 1", spec.CPU, spec.Memory))
 	if err := p.templateManager.EnsureAutoSandboxTemplate(ctx, t, spec); err != nil {
 		return err
 	}
@@ -296,48 +293,6 @@ func deployConfigString(config map[string]interface{}, key string) string {
 	default:
 		return strings.TrimSpace(fmt.Sprintf("%v", v))
 	}
-}
-
-func deployConfigServicePort(config map[string]interface{}) uint32 {
-	if config == nil {
-		return defaultSandboxTemplatePort
-	}
-	rawService, ok := config["service"]
-	if !ok || rawService == nil {
-		return defaultSandboxTemplatePort
-	}
-	service, ok := rawService.(map[string]interface{})
-	if !ok {
-		return defaultSandboxTemplatePort
-	}
-	rawPort, ok := service["port"]
-	if !ok || rawPort == nil {
-		return defaultSandboxTemplatePort
-	}
-
-	var port int
-	switch v := rawPort.(type) {
-	case int:
-		port = v
-	case int32:
-		port = int(v)
-	case int64:
-		port = int(v)
-	case float64:
-		port = int(v)
-	case string:
-		parsed, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return defaultSandboxTemplatePort
-		}
-		port = parsed
-	default:
-		return defaultSandboxTemplatePort
-	}
-	if port <= 0 || port > int(^uint16(0)) {
-		return defaultSandboxTemplatePort
-	}
-	return uint32(port)
 }
 
 func AutoSandboxTemplateName(envName, version string) string {
