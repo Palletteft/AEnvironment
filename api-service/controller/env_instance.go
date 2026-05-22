@@ -65,6 +65,10 @@ type CreateEnvInstanceRequest struct {
 	Memory               string            `json:"memory"`
 }
 
+type UpdateEnvWarmPoolRequest struct {
+	WarmPoolSize *int32 `json:"warm_pool_size"`
+}
+
 // CreateEnvInstance creates a new EnvInstance
 // POST /env-instance/
 func (ctrl *EnvInstanceController) CreateEnvInstance(c *gin.Context) {
@@ -289,6 +293,36 @@ func (ctrl *EnvInstanceController) DiscoverTools(c *gin.Context) {
 	go ctrl.toolsDiscoveryService.DiscoverAndUpdateTools(backendEnv)
 
 	backendmodels.JSONSuccess(c, true)
+}
+
+func (ctrl *EnvInstanceController) UpdateWarmPoolSize(c *gin.Context) {
+	name := c.Param("name")
+	version := c.Param("version")
+	if name == "" || version == "" {
+		backendmodels.JSONErrorWithMessage(c, 400, "name and version are required")
+		return
+	}
+
+	var req UpdateEnvWarmPoolRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		backendmodels.JSONErrorWithMessage(c, 400, "Invalid request parameters: "+err.Error())
+		return
+	}
+	if req.WarmPoolSize == nil {
+		backendmodels.JSONErrorWithMessage(c, 400, "warm_pool_size is required")
+		return
+	}
+	if *req.WarmPoolSize < 0 {
+		backendmodels.JSONErrorWithMessage(c, 400, "warm_pool_size must be >= 0")
+		return
+	}
+
+	env, err := ctrl.backendClient.UpdateEnvWarmPoolSize(name, version, *req.WarmPoolSize)
+	if err != nil {
+		backendmodels.JSONErrorWithMessage(c, 500, "failed to update warm pool size: "+err.Error())
+		return
+	}
+	backendmodels.JSONSuccess(c, env)
 }
 
 func (ctrl *EnvInstanceController) Warmup(c *gin.Context) {

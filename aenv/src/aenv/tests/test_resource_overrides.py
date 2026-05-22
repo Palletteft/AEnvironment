@@ -46,6 +46,42 @@ def test_scheduler_client_create_env_instance_includes_resource_overrides():
     asyncio.run(run())
 
 
+def test_scheduler_client_update_environment_warm_pool_size():
+    async def run():
+        client = AEnvSchedulerClient("https://example.com")
+        await client.connect()
+
+        response = Mock()
+        response.status_code = 200
+        response.text = ""
+        response.json.return_value = {
+            "success": True,
+            "data": {
+                "name": "demo",
+                "version": "1.0.0",
+                "deployConfig": {"warm_pool_size": 3},
+            },
+        }
+
+        with patch.object(
+            client._client,
+            "put",
+            AsyncMock(return_value=response),
+        ) as mock_put:
+            data = await client.update_environment_warm_pool_size(
+                "demo",
+                "1.0.0",
+                3,
+            )
+
+        assert data["deployConfig"]["warm_pool_size"] == 3
+        assert mock_put.await_args.args[0] == "/env/demo/1.0.0/warm-pool"
+        assert mock_put.await_args.kwargs["json"] == {"warm_pool_size": 3}
+        await client.close()
+
+    asyncio.run(run())
+
+
 def test_environment_create_env_instance_passes_resource_overrides():
     async def run():
         env = Environment("demo@1.0.0", instance_id="", cpu="2C", memory="4Gi")

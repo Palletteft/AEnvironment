@@ -50,7 +50,8 @@ type BackendClient struct {
 
 type envWithVersions struct {
 	*backendmodel.Env
-	Versions []string `json:"versions"`
+	Versions          []string               `json:"versions"`
+	DeployConfigCamel map[string]interface{} `json:"deployConfig"`
 }
 
 // cachedToken represents a cache item with expiration time
@@ -177,6 +178,9 @@ func (c *BackendClient) getEnvDetail(name, version string) (*backendmodel.Env, e
 		return nil, fmt.Errorf("environment payload is empty")
 	}
 	envResp.Data.Env.Versions = envResp.Data.Versions
+	if envResp.Data.Env.DeployConfig == nil {
+		envResp.Data.Env.DeployConfig = envResp.Data.DeployConfigCamel
+	}
 	return envResp.Data.Env, nil
 }
 
@@ -284,6 +288,56 @@ func (c *BackendClient) UpdateEnvTools(name, version string, tools []mcp.Tool) e
 
 	log.Infof("[UpdateEnvTools] tools updated successfully name=%s version=%s toolCount=%d", name, version, len(tools))
 	return nil
+}
+
+// UpdateEnvWarmPoolSize updates deployConfig.warm_pool_size for one environment version.
+func (c *BackendClient) UpdateEnvWarmPoolSize(name, version string, warmPoolSize int32) (*backendmodel.Env, error) {
+	if warmPoolSize < 0 {
+		return nil, fmt.Errorf("warm_pool_size must be >= 0")
+	}
+
+	env, err := c.GetEnvByVersion(name, version)
+	if err != nil {
+		return nil, err
+	}
+	if env == nil {
+		return nil, fmt.Errorf("environment not found")
+	}
+	deployConfig := make(map[string]interface{}, len(env.DeployConfig)+1)
+	for key, value := range env.DeployConfig {
+		deployConfig[key] = value
+	}
+	deployConfig["warm_pool_size"] = warmPoolSize
+
+	url := fmt.Sprintf("%s/env/%s/%s", c.baseURL, name, version)
+	body, err := json.Marshal(map[string]interface{}{"deployConfig": deployConfig})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal deployConfig: %v", err)
+	}
+
+	httpReq, err := http.NewRequest("PUT", url, bytes.NewBuffer(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %v", err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Warnf("failed to close response body: %v", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("request failed with status: %d, body: %s", resp.StatusCode, truncateBody(respBody))
+	}
+
+	env.DeployConfig = deployConfig
+	return env, nil
 }
 
 // UpdateEnvStatus updates the status field of an environment in envhub.

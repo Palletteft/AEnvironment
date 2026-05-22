@@ -30,6 +30,7 @@ from cli.cmds.run import run
 from cli.cmds.sandbox_template import sandbox_template
 from cli.cmds.service import service
 from cli.cmds.version import version
+from cli.cmds.set_warm_pool import set_warm_pool
 
 # Optional: define all available commands
 __all__ = [
@@ -47,4 +48,5 @@ __all__ = [
     "instance",
     "sandbox_template",
     "service",
+    "set_warm_pool",
 ]

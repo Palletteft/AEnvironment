@@ -188,6 +188,57 @@ class AEnvSchedulerClient:
                     continue
                 raise NetworkError(f"Network error: {str(e)}") from e
 
+    async def update_environment_warm_pool_size(
+        self,
+        name: str,
+        version: str,
+        warm_pool_size: int,
+    ) -> Dict:
+        """
+        Update deployConfig.warm_pool_size for one environment version.
+
+        Args:
+            name: Environment name
+            version: Environment version
+            warm_pool_size: Desired warm pool size. Use 0 to disable the warm pool.
+        """
+        if not self._client:
+            raise NetworkError("Client not connected")
+        if warm_pool_size < 0:
+            raise EnvironmentError("warm_pool_size must be >= 0")
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await self._client.put(
+                    f"/env/{name}/{version}/warm-pool",
+                    json={"warm_pool_size": warm_pool_size},
+                )
+
+                try:
+                    api_response = APIResponse(**response.json())
+                    if api_response.success and api_response.data is not None:
+                        return api_response.data
+                    error_msg = api_response.get_error_message()
+                    raise EnvironmentError(
+                        f"Failed to update environment warm pool size: {error_msg}"
+                    )
+                except ValueError as e:
+                    raise EnvironmentError(
+                        f"Invalid server response: {response.status_code} - {response.text[:200]}"
+                    ) from e
+
+            except httpx.RequestError as e:
+                import random
+
+                if attempt < self.max_retries:
+                    wait_time = 2**attempt + random.uniform(0, 1)
+                    logger.warning(
+                        f"Network error, retrying in {wait_time:.2f}s: {str(e)}"
+                    )
+                    await asyncio.sleep(wait_time)
+                    continue
+                raise NetworkError(f"Network error: {str(e)}") from e
+
     async def get_env_instance(self, instance_id: str) -> EnvInstance:
         """
         Get environment instance by ID.

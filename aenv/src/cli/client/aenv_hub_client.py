@@ -319,6 +319,24 @@ class AEnvHubClient:
     def get_sandbox_template(self, name: str) -> Dict[str, Any]:
         return self._make_request("GET", f"/sandbox-template/{name}")
 
+    def update_environment_warm_pool_size(
+        self,
+        name: str,
+        version: str,
+        warm_pool_size: int,
+    ) -> Dict[str, Any]:
+        env = self.get_environment(name, version)
+        deploy_config = dict(env.get("deployConfig") or env.get("deploy_config") or {})
+        deploy_config["warm_pool_size"] = warm_pool_size
+        payload = {
+            "name": env.get("name") or name,
+            "version": env.get("version") or version,
+            "deployConfig": deploy_config,
+        }
+        self.update_environment(payload)
+        env["deployConfig"] = deploy_config
+        return env
+
     def update_environment(self, meta_data):
         name = meta_data.get("name")
         version = meta_data.get("version")

@@ -69,3 +69,47 @@ def test_get_environment_omits_latest_version_query(monkeypatch):
     assert captured["method"] == "GET"
     assert captured["url"] == "http://localhost:8080/env-detail"
     assert captured["params"] == {"name": "bn-fit-modify"}
+
+
+def test_update_environment_warm_pool_size_merges_deploy_config(monkeypatch):
+    client = AEnvHubClient(
+        base_url="http://localhost:8080/",
+        api_key="no_need",
+    )
+    calls = []
+
+    def fake_request(method, url, json=None, params=None, timeout=None, **kwargs):
+        calls.append({"method": method, "url": url, "json": json, "params": params})
+        if method == "GET":
+            class EnvResponse:
+                status_code = 200
+                text = ""
+
+                def json(self):
+                    return {
+                        "success": True,
+                        "data": {
+                            "name": "demo",
+                            "version": "1.0.0",
+                            "deployConfig": {"cpu": "2C", "memory": "4Gi"},
+                        },
+                    }
+
+            return EnvResponse()
+        return DummyResponse()
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    env = client.update_environment_warm_pool_size("demo", "1.0.0", 3)
+
+    assert env["deployConfig"]["warm_pool_size"] == 3
+    assert calls[0]["method"] == "GET"
+    assert calls[0]["url"] == "http://localhost:8080/env-detail"
+    assert calls[0]["params"] == {"name": "demo", "version": "1.0.0"}
+    assert calls[1]["method"] == "PUT"
+    assert calls[1]["url"] == "http://localhost:8080/env/demo/1.0.0"
+    assert calls[1]["json"]["deployConfig"] == {
+        "cpu": "2C",
+        "memory": "4Gi",
+        "warm_pool_size": 3,
+    }
