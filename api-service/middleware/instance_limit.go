@@ -19,6 +19,7 @@ package middleware
 import (
 	backendmodels "envhub/models"
 	"fmt"
+	"log"
 
 	"api-service/service"
 	"api-service/util"
@@ -37,19 +38,27 @@ func InstanceLimitMiddleware(client *service.RedisClient) gin.HandlerFunc {
 			return
 		}
 
-		// List function not configured, skip validation
-		if client == nil {
+		// No quota configured, skip validation.
+		if token.MaxInstanceCount <= 0 {
+			c.Next()
 			return
 		}
+
+		// Redis not configured, skip validation.
+		if client == nil {
+			c.Next()
+			return
+		}
+
 		// Check if instance count exceeds limit
 		count, err := client.GetCurrentInstanceCount(token.Token)
 		if err != nil {
-			backendmodels.JSONErrorWithMessage(c, 500, "Failed to get instance count: "+err.Error())
-			c.Abort()
+			log.Printf("failed to get instance count, skipping instance limit: %v", err)
+			c.Next()
 			return
 		}
 		// Exceeds limit
-		if count >= token.MaxInstanceCount && token.MaxInstanceCount > 0 {
+		if count >= token.MaxInstanceCount {
 			backendmodels.JSONErrorWithMessage(c, 403, fmt.Sprintf("Instance count exceeds limit: %d", token.MaxInstanceCount))
 			c.Abort()
 			return
