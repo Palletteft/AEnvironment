@@ -99,13 +99,12 @@ type Artifact struct {
 
 // Env environment information
 type Env struct {
-	ID           string                 `json:"id"`          // Identifier id (logical key: name-version)
-	Name         string                 `json:"name"`        // Environment name
-	Backend      string                 `json:"backend"`     // 后端容器类型: sandbox / k8s / standard / faas / local
-	Owner        string                 `json:"owner"`       // 环境所有者
-	Description  string                 `json:"description"` // Environment description
-	Version      string                 `json:"version"`     // Version
-	Versions     []string               `json:"versions,omitempty"`
+	ID           string                 `json:"id"`              // Identifier id (logical key: name-version)
+	Name         string                 `json:"name"`            // Environment name
+	Backend      string                 `json:"backend"`         // 后端容器类型: sandbox / k8s / standard / faas / local
+	Owner        string                 `json:"owner"`           // 环境所有者
+	Description  string                 `json:"description"`     // Environment description
+	Version      string                 `json:"version"`         // Version
 	Tags         []string               `json:"tags"`            // Tags
 	CodeURL      string                 `json:"code_url"`        // Code
 	Status       EnvStatus              `json:"status"`          // Status

@@ -176,7 +176,6 @@ func (c *BackendClient) getEnvDetail(name, version string) (*backendmodel.Env, e
 	if envResp.Data.Env == nil {
 		return nil, fmt.Errorf("environment payload is empty")
 	}
-	envResp.Data.Env.Versions = envResp.Data.Versions
 	return envResp.Data.Env, nil
 }
 

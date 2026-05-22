@@ -76,10 +76,6 @@ func (m *SDKSandboxTemplateManager) EnsureAutoSandboxTemplate(ctx context.Contex
 	switch {
 	case err == nil:
 		if info == nil {
-			if reusable := reusablePreviousAutoSandboxTemplate(client, spec); reusable != nil {
-				t.appendLog(fmt.Sprintf("  Previous auto sandbox_template=%s has the same image; reusing it.", reusable.TemplateName))
-				return nil
-			}
 			t.appendLog("  Template lookup returned empty result; creating it.")
 			info, err = createAutoSandboxTemplate(client, spec, cpuCount, memoryMB)
 			if err != nil {
@@ -96,10 +92,6 @@ func (m *SDKSandboxTemplateManager) EnsureAutoSandboxTemplate(ctx context.Contex
 			t.appendLog("  Existing template found; reusing it.")
 		}
 	case isSandboxTemplateNotFoundError(err):
-		if reusable := reusablePreviousAutoSandboxTemplate(client, spec); reusable != nil {
-			t.appendLog(fmt.Sprintf("  Previous auto sandbox_template=%s has the same image; reusing it.", reusable.TemplateName))
-			return nil
-		}
 		t.appendLog("  Template does not exist; creating it.")
 		info, err = createAutoSandboxTemplate(client, spec, cpuCount, memoryMB)
 		if err != nil {
@@ -130,21 +122,6 @@ func (m *SDKSandboxTemplateManager) EnsureAutoSandboxTemplate(ctx context.Contex
 	return nil
 }
 
-func reusablePreviousAutoSandboxTemplate(client sandboxTemplateClient, spec AutoSandboxTemplateSpec) *sandboxtemplate.TemplateInfo {
-	previousName := strings.TrimSpace(spec.PreviousTemplateName)
-	if previousName == "" || previousName == strings.TrimSpace(spec.Name) {
-		return nil
-	}
-	info, err := client.GetTemplate(previousName)
-	if err != nil || info == nil || templateStatusIs(info, "deleted") {
-		return nil
-	}
-	if strings.TrimSpace(info.RefImage) != strings.TrimSpace(spec.RefImage) {
-		return nil
-	}
-	return info
-}
-
 func createAutoSandboxTemplate(client sandboxTemplateClient, spec AutoSandboxTemplateSpec, cpuCount, memoryMB int32) (*sandboxtemplate.TemplateInfo, error) {
 	info, err := client.CreateTemplate(sandboxtemplate.CreateTemplateOpts{
 		Name:            spec.Name,
@@ -153,20 +130,13 @@ func createAutoSandboxTemplate(client sandboxTemplateClient, spec AutoSandboxTem
 		MemoryMb:        memoryMB,
 		Port:            defaultSandboxTemplatePort,
 		HealthCheckPort: defaultSandboxTemplatePort,
-		WarmUpReplica:   normalizeAutoSandboxTemplateWarmUpReplica(spec.WarmUpReplica),
+		WarmUpReplica:   defaultSandboxTemplateWarmUpReplica,
 		TtlSeconds:      0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sandbox template %q: %w", spec.Name, err)
 	}
 	return info, nil
-}
-
-func normalizeAutoSandboxTemplateWarmUpReplica(warmUpReplica int32) int32 {
-	if warmUpReplica <= 0 {
-		return defaultSandboxTemplateWarmUpReplica
-	}
-	return warmUpReplica
 }
 
 func waitAutoSandboxTemplateReady(ctx context.Context, client sandboxTemplateClient, name string, pollInterval time.Duration) (*sandboxtemplate.TemplateInfo, error) {
