@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,6 +61,8 @@ type AutoSandboxTemplateSpec struct {
 	RefImage              string
 	CPU                   string
 	Memory                string
+	WarmUpReplica         int32
+	PreviousTemplateName  string
 	ReuseExistingTemplate bool
 }
 
@@ -75,6 +78,7 @@ type buildEnvArtifact struct {
 type buildEnvDetail struct {
 	Name         string                 `json:"name"`
 	Version      string                 `json:"version"`
+	Versions     []string               `json:"versions"`
 	Artifacts    []buildEnvArtifact     `json:"artifacts"`
 	DeployConfig map[string]interface{} `json:"deploy_config"`
 }
@@ -182,12 +186,23 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 	} else {
 		templateName = AutoSandboxTemplateName(env.Name, env.Version)
 	}
+	previousTemplateName := ""
+	if !reuseExisting {
+		previousTemplateName = PreviousAutoSandboxTemplateName(env.Name, env.Version, env.Versions)
+	}
+
+	warmUpReplica, err := deployConfigInt32(env.DeployConfig, "warm_pool_size", defaultSandboxTemplateWarmUpReplica)
+	if err != nil {
+		return err
+	}
 
 	spec := AutoSandboxTemplateSpec{
 		Name:                  templateName,
 		RefImage:              image,
 		CPU:                   deployConfigString(env.DeployConfig, "cpu"),
 		Memory:                deployConfigString(env.DeployConfig, "memory"),
+		WarmUpReplica:         warmUpReplica,
+		PreviousTemplateName:  previousTemplateName,
 		ReuseExistingTemplate: reuseExisting,
 	}
 	if strings.TrimSpace(spec.CPU) == "" {
@@ -198,7 +213,7 @@ func (p *Pool) ensureAutoSandboxTemplate(ctx context.Context, t *Task, env *buil
 	}
 
 	t.appendLog(fmt.Sprintf("  Auto template: %s", spec.Name))
-	t.appendLog(fmt.Sprintf("  CPU: %s  Memory: %s  WarmUpReplica: 1", spec.CPU, spec.Memory))
+	t.appendLog(fmt.Sprintf("  CPU: %s  Memory: %s  WarmUpReplica: %d", spec.CPU, spec.Memory, spec.WarmUpReplica))
 	if err := p.templateManager.EnsureAutoSandboxTemplate(ctx, t, spec); err != nil {
 		return err
 	}
@@ -295,18 +310,66 @@ func deployConfigString(config map[string]interface{}, key string) string {
 	}
 }
 
+func deployConfigInt32(config map[string]interface{}, key string, defaultValue int32) (int32, error) {
+	if config == nil {
+		return defaultValue, nil
+	}
+	value, ok := config[key]
+	if !ok || value == nil {
+		return defaultValue, nil
+	}
+
+	var parsed int64
+	switch v := value.(type) {
+	case float64:
+		if v != float64(int64(v)) {
+			return 0, fmt.Errorf("deploy_config.%s must be a positive integer", key)
+		}
+		parsed = int64(v)
+	case string:
+		raw := strings.TrimSpace(v)
+		if raw == "" {
+			return defaultValue, nil
+		}
+		n, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("deploy_config.%s must be a positive integer", key)
+		}
+		parsed = n
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("deploy_config.%s must be a positive integer", key)
+		}
+		parsed = n
+	case int:
+		parsed = int64(v)
+	case int32:
+		parsed = int64(v)
+	case int64:
+		parsed = v
+	default:
+		return 0, fmt.Errorf("deploy_config.%s must be a positive integer", key)
+	}
+
+	if parsed <= 0 || parsed > int64(^uint32(0)>>1) {
+		return 0, fmt.Errorf("deploy_config.%s must be a positive integer", key)
+	}
+	return int32(parsed), nil
+}
+
 func AutoSandboxTemplateName(envName, version string) string {
 	const (
-		prefix = "aenv"
 		maxLen = 63
 	)
-	base := prefix + "-" + sanitizeSandboxTemplateNamePart(envName)
-	if v := sanitizeSandboxTemplateNamePart(version); v != "" {
-		base += "-" + v
+	base := sanitizeSandboxTemplateNamePart(envName)
+	versionSuffix := strings.TrimSpace(version)
+	if versionSuffix != "" {
+		base += "-" + versionSuffix
 	}
 	base = strings.Trim(base, "-")
 	if base == "" {
-		base = prefix + "-env"
+		base = "env"
 	}
 	if len(base) <= maxLen {
 		return base
@@ -314,15 +377,52 @@ func AutoSandboxTemplateName(envName, version string) string {
 
 	sum := sha1.Sum([]byte(envName + ":" + version))
 	suffix := hex.EncodeToString(sum[:])[:10]
+	if versionSuffix != "" && len(versionSuffix)+len(suffix)+2 < maxLen {
+		keep := maxLen - len(versionSuffix) - len(suffix) - 2
+		namePart := strings.Trim(sanitizeSandboxTemplateNamePart(envName), "-")
+		if len(namePart) > keep {
+			namePart = strings.Trim(namePart[:keep], "-")
+		}
+		if namePart == "" {
+			namePart = "env"
+		}
+		return namePart + "-" + suffix + "-" + versionSuffix
+	}
+
 	keep := maxLen - len(suffix) - 1
-	if keep < len(prefix) {
-		keep = len(prefix)
+	if keep < len("env") {
+		keep = len("env")
 	}
 	base = strings.Trim(base[:keep], "-")
 	if base == "" {
-		base = prefix
+		base = "env"
 	}
 	return base + "-" + suffix
+}
+
+func PreviousAutoSandboxTemplateName(envName, currentVersion string, versions []string) string {
+	previousVersion := previousEnvVersion(currentVersion, versions)
+	if previousVersion == "" {
+		return ""
+	}
+	return AutoSandboxTemplateName(envName, previousVersion)
+}
+
+func previousEnvVersion(currentVersion string, versions []string) string {
+	currentVersion = strings.TrimSpace(currentVersion)
+	for i, version := range versions {
+		if strings.TrimSpace(version) != currentVersion {
+			continue
+		}
+		for _, candidate := range versions[i+1:] {
+			candidate = strings.TrimSpace(candidate)
+			if candidate != "" && candidate != currentVersion {
+				return candidate
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 func sanitizeSandboxTemplateNamePart(value string) string {

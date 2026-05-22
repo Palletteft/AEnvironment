@@ -34,13 +34,22 @@ func TestAutoSandboxTemplateNameSanitizesNameAndVersion(t *testing.T) {
 	t.Parallel()
 
 	got := AutoSandboxTemplateName("MCP Hello_World", "1.0.0")
-	if got != "aenv-mcp-hello-world-1-0-0" {
+	if got != "mcp-hello-world-1.0.0" {
 		t.Fatalf("expected sanitized template name, got %q", got)
 	}
 
 	long := AutoSandboxTemplateName("very-long-env-name-with-many-many-many-segments-for-template-name", "1.0.0")
 	if len(long) > 63 {
 		t.Fatalf("expected template name <= 63 chars, got %d: %q", len(long), long)
+	}
+}
+
+func TestPreviousAutoSandboxTemplateNameUsesPreviousVersion(t *testing.T) {
+	t.Parallel()
+
+	got := PreviousAutoSandboxTemplateName("demo", "1.1.0", []string{"1.2.0", "1.1.0", "1.0.0"})
+	if got != "demo-1.0.0" {
+		t.Fatalf("expected previous template name, got %q", got)
 	}
 }
 
@@ -140,6 +149,9 @@ func TestEnsureAutoSandboxTemplateMarksUserTemplateReusable(t *testing.T) {
 	if spec.Name != "custom-tpl" || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
 		t.Fatalf("unexpected custom template spec: %#v", spec)
 	}
+	if spec.WarmUpReplica != defaultSandboxTemplateWarmUpReplica {
+		t.Fatalf("expected default warm-up replica %d, got %d", defaultSandboxTemplateWarmUpReplica, spec.WarmUpReplica)
+	}
 	if !spec.ReuseExistingTemplate {
 		t.Fatalf("expected user template spec to allow reusing an existing template")
 	}
@@ -154,7 +166,8 @@ func TestEnsureAutoSandboxTemplateBuildsSpec(t *testing.T) {
 	env := &buildEnvDetail{
 		Name:         "demo",
 		Version:      "1.0.0",
-		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
+		Versions:     []string{"1.0.0", "0.9.0"},
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi", "warm_pool_size": float64(3)},
 	}
 
 	image := "harbor.example.com/demo:1.0.0"
@@ -165,8 +178,42 @@ func TestEnsureAutoSandboxTemplateBuildsSpec(t *testing.T) {
 		t.Fatalf("expected 1 auto template call, got %d", len(manager.specs))
 	}
 	spec := manager.specs[0]
-	if spec.Name != "aenv-demo-1-0-0" || spec.RefImage != image || spec.CPU != "2C" || spec.Memory != "4Gi" {
+	if spec.Name != "demo-1.0.0" || spec.RefImage != image || spec.CPU != "2C" || spec.Memory != "4Gi" {
 		t.Fatalf("unexpected auto template spec: %#v", spec)
+	}
+	if spec.WarmUpReplica != 3 {
+		t.Fatalf("expected warm-up replica 3, got %d", spec.WarmUpReplica)
+	}
+	if spec.PreviousTemplateName != "demo-0.9.0" {
+		t.Fatalf("expected previous template name demo-0.9.0, got %q", spec.PreviousTemplateName)
+	}
+}
+
+func TestEnsureAutoSandboxTemplateCreatesCustomTemplateWhenSandboxTemplateEmpty(t *testing.T) {
+	t.Parallel()
+
+	manager := &fakeAutoSandboxTemplateManager{}
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(manager))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"sandbox_template": "", "cpu": "2C", "memory": "4Gi"},
+	}
+
+	image := "harbor.example.com/demo:1.0.0"
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, image); err != nil {
+		t.Fatalf("ensureAutoSandboxTemplate returned error: %v", err)
+	}
+	if len(manager.specs) != 1 {
+		t.Fatalf("expected 1 auto template call, got %d", len(manager.specs))
+	}
+	spec := manager.specs[0]
+	if spec.Name != "demo-1.0.0" {
+		t.Fatalf("expected template name from env name and version, got %q", spec.Name)
+	}
+	if spec.ReuseExistingTemplate {
+		t.Fatalf("expected empty sandbox_template to create a custom template")
 	}
 }
 
@@ -183,6 +230,22 @@ func TestEnsureAutoSandboxTemplateRequiresCPUAndMemory(t *testing.T) {
 
 	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err == nil {
 		t.Fatalf("expected memory validation error")
+	}
+}
+
+func TestEnsureAutoSandboxTemplateRejectsInvalidWarmPoolSize(t *testing.T) {
+	t.Parallel()
+
+	pool := NewPool(1, t.TempDir(), t.TempDir(), "", "", 0, WithAutoSandboxTemplateManager(&fakeAutoSandboxTemplateManager{}))
+	task := &Task{}
+	env := &buildEnvDetail{
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi", "warm_pool_size": float64(0)},
+	}
+
+	if err := pool.ensureAutoSandboxTemplate(context.Background(), task, env, "harbor.example.com/demo:1.0.0"); err == nil {
+		t.Fatalf("expected warm_pool_size validation error")
 	}
 }
 

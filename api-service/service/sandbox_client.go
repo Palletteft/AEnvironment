@@ -422,7 +422,24 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 	info, err := s.templateManager.GetTemplate(autoTemplate)
 	if err != nil {
 		if IsSandboxTemplateNotFoundError(err) {
-			return resolved, nil
+			previousTemplate := previousAutoSandboxTemplateName(env.Name, env.Version, env.Versions)
+			if previousTemplate == "" {
+				return resolved, nil
+			}
+			info, err = s.templateManager.GetTemplate(previousTemplate)
+			if err != nil {
+				if IsSandboxTemplateNotFoundError(err) {
+					return resolved, nil
+				}
+				return resolvedSandboxTemplate{}, fmt.Errorf("failed to inspect previous auto sandbox template %q: %w", previousTemplate, err)
+			}
+			if info == nil || info.RefImage != env.GetImage() {
+				return resolved, nil
+			}
+			if _, err := s.templateManager.EnsureTemplateActive(ctx, previousTemplate); err != nil {
+				return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate previous auto sandbox template %q: %w", previousTemplate, err)
+			}
+			return resolvedSandboxTemplate{Name: previousTemplate, UsesAuto: true}, nil
 		}
 		return resolvedSandboxTemplate{}, fmt.Errorf("failed to inspect auto sandbox template %q: %w", autoTemplate, err)
 	}
@@ -443,16 +460,16 @@ func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context
 
 func autoSandboxTemplateName(envName, version string) string {
 	const (
-		prefix = "aenv"
 		maxLen = 63
 	)
-	base := prefix + "-" + sanitizeSandboxTemplateNamePart(envName)
-	if v := sanitizeSandboxTemplateNamePart(version); v != "" {
-		base += "-" + v
+	base := sanitizeSandboxTemplateNamePart(envName)
+	versionSuffix := strings.TrimSpace(version)
+	if versionSuffix != "" {
+		base += "-" + versionSuffix
 	}
 	base = strings.Trim(base, "-")
 	if base == "" {
-		base = prefix + "-env"
+		base = "env"
 	}
 	if len(base) <= maxLen {
 		return base
@@ -460,15 +477,52 @@ func autoSandboxTemplateName(envName, version string) string {
 
 	sum := sha1.Sum([]byte(envName + ":" + version))
 	suffix := hex.EncodeToString(sum[:])[:10]
+	if versionSuffix != "" && len(versionSuffix)+len(suffix)+2 < maxLen {
+		keep := maxLen - len(versionSuffix) - len(suffix) - 2
+		namePart := strings.Trim(sanitizeSandboxTemplateNamePart(envName), "-")
+		if len(namePart) > keep {
+			namePart = strings.Trim(namePart[:keep], "-")
+		}
+		if namePart == "" {
+			namePart = "env"
+		}
+		return namePart + "-" + suffix + "-" + versionSuffix
+	}
+
 	keep := maxLen - len(suffix) - 1
-	if keep < len(prefix) {
-		keep = len(prefix)
+	if keep < len("env") {
+		keep = len("env")
 	}
 	base = strings.Trim(base[:keep], "-")
 	if base == "" {
-		base = prefix
+		base = "env"
 	}
 	return base + "-" + suffix
+}
+
+func previousAutoSandboxTemplateName(envName, currentVersion string, versions []string) string {
+	previousVersion := previousEnvVersion(currentVersion, versions)
+	if previousVersion == "" {
+		return ""
+	}
+	return autoSandboxTemplateName(envName, previousVersion)
+}
+
+func previousEnvVersion(currentVersion string, versions []string) string {
+	currentVersion = strings.TrimSpace(currentVersion)
+	for i, version := range versions {
+		if strings.TrimSpace(version) != currentVersion {
+			continue
+		}
+		for _, candidate := range versions[i+1:] {
+			candidate = strings.TrimSpace(candidate)
+			if candidate != "" && candidate != currentVersion {
+				return candidate
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 func sanitizeSandboxTemplateNamePart(value string) string {
