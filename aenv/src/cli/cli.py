@@ -29,7 +29,6 @@ from cli.cmds import (
     sandbox_template,
     service,
     version,
-    set_warm_pool,
 )
 from cli.cmds.common import Config, global_error_handler, pass_config
 from cli.utils.common.aenv_logger import configure_logging
@@ -77,7 +76,6 @@ cli.add_command(config)
 cli.add_command(instance)
 cli.add_command(sandbox_template)
 cli.add_command(service)
-cli.add_command(set_warm_pool)
 
 if __name__ == "__main__":
     cli()

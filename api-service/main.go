@@ -169,10 +169,6 @@ func main() {
 	mainRouter.GET("/env-instance/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), envInstanceController.GetEnvInstance)
 	mainRouter.DELETE("/env-instance/:id", middleware.AuthTokenMiddleware(tokenEnabled, backendClient), envInstanceController.DeleteEnvInstance)
 	mainRouter.POST("/env/:name/:version/tools", envInstanceController.DiscoverTools)
-	mainRouter.PUT("/env/:name/:version/warm-pool",
-		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
-		middleware.RateLimit(qps),
-		envInstanceController.UpdateWarmPoolSize)
 	mainRouter.POST("/sandbox-template",
 		middleware.AuthTokenMiddleware(tokenEnabled, backendClient),
 		middleware.RateLimit(qps),

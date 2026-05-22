@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -139,69 +138,5 @@ func TestBackendClientGetEnvDetailUsesQueryEncodingForSpecialNames(t *testing.T)
 	}
 	if env.Name != rawName {
 		t.Fatalf("unexpected env name: %s", env.Name)
-	}
-}
-
-func TestBackendClientUpdateEnvWarmPoolSizeMergesDeployConfig(t *testing.T) {
-	client, err := NewBackendClient("http://envhub.test", 8, time.Minute)
-	if err != nil {
-		t.Fatalf("NewBackendClient failed: %v", err)
-	}
-	var calls []struct {
-		method string
-		path   string
-		body   string
-	}
-	client.httpClient = &http.Client{
-		Transport: backendClientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			var body string
-			if r.Body != nil {
-				raw, _ := io.ReadAll(r.Body)
-				body = string(raw)
-			}
-			calls = append(calls, struct {
-				method string
-				path   string
-				body   string
-			}{method: r.Method, path: r.URL.Path, body: body})
-
-			if r.Method == http.MethodGet {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     make(http.Header),
-					Body: io.NopCloser(bytes.NewBufferString(
-						`{"success":true,"code":0,"message":"","data":{"name":"demo","version":"1.0.0","deployConfig":{"cpu":"2C","memory":"4Gi"},"versions":["1.0.0"]}}`,
-					)),
-				}, nil
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(bytes.NewBufferString(`{"success":true,"data":true}`)),
-			}, nil
-		}),
-	}
-
-	env, err := client.UpdateEnvWarmPoolSize("demo", "1.0.0", 3)
-	if err != nil {
-		t.Fatalf("UpdateEnvWarmPoolSize failed: %v", err)
-	}
-	if env.DeployConfig["warm_pool_size"] != int32(3) {
-		t.Fatalf("expected env deployConfig warm_pool_size=3, got %#v", env.DeployConfig)
-	}
-	if len(calls) != 2 {
-		t.Fatalf("expected GET and PUT calls, got %d", len(calls))
-	}
-	if calls[0].method != http.MethodGet || calls[0].path != "/env-detail" {
-		t.Fatalf("unexpected first call: %#v", calls[0])
-	}
-	if calls[1].method != http.MethodPut || calls[1].path != "/env/demo/1.0.0" {
-		t.Fatalf("unexpected second call: %#v", calls[1])
-	}
-	if !strings.Contains(calls[1].body, `"warm_pool_size":3`) {
-		t.Fatalf("expected warm_pool_size in update body, got %s", calls[1].body)
-	}
-	if !strings.Contains(calls[1].body, `"cpu":"2C"`) {
-		t.Fatalf("expected existing deployConfig to be preserved, got %s", calls[1].body)
 	}
 }
