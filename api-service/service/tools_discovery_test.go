@@ -34,11 +34,8 @@ func TestBuiltinCapabilitiesWhenDeployHasNoSandboxCapabilities(t *testing.T) {
 		t.Fatalf("GetCapabilitiesFromDeployConfig: want nil when key absent, got %#v", capabilities)
 	}
 	template := getSandboxTemplate(env)
-	if template != "" {
-		t.Fatalf("getSandboxTemplate: want empty, got %q", template)
-	}
-	if template == "" {
-		template = "base"
+	if template != "base" {
+		t.Fatalf("getSandboxTemplate: want base, got %q", template)
 	}
 	capabilities = GetCapabilitiesForTemplate(template)
 	if len(capabilities) == 0 {

@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
 )
 
 type fakeSandboxTemplateClient struct {
-	templates         map[string]*sandboxtemplate.TemplateInfo
-	createCalls       []sandboxtemplate.CreateTemplateOpts
-	statusChangeCalls []sandboxtemplate.TemplateStatus
-	createErr         error
+	templates               map[string]*sandboxtemplate.TemplateInfo
+	createCalls             []sandboxtemplate.CreateTemplateOpts
+	statusChangeCalls       []sandboxtemplate.TemplateStatus
+	deleteCalls             []string
+	createErr               error
+	readyAfterStatusChanges int
 }
 
 func newFakeSandboxTemplateClient() *fakeSandboxTemplateClient {
@@ -30,8 +33,30 @@ func (f *fakeSandboxTemplateClient) GetTemplate(name string) (*sandboxtemplate.T
 	return &cloned, nil
 }
 
-func (f *fakeSandboxTemplateClient) ChangeTemplateStatus(_ string, status sandboxtemplate.TemplateStatus) error {
+func (f *fakeSandboxTemplateClient) ChangeTemplateStatus(name string, status sandboxtemplate.TemplateStatus) error {
 	f.statusChangeCalls = append(f.statusChangeCalls, status)
+	if info, ok := f.templates[name]; ok {
+		info.Status = status
+		if f.readyAfterStatusChanges > 0 && len(f.statusChangeCalls) >= f.readyAfterStatusChanges {
+			if info.EcpStatus == nil {
+				info.EcpStatus = &sandboxtemplate.TemplateEcpStatus{}
+			}
+			info.EcpStatus.Ready = true
+			info.EcpStatus.WarmSizeAvailable = int(info.WarmUpReplica)
+			if info.EcpStatus.WarmSizeAvailable <= 0 {
+				info.EcpStatus.WarmSizeAvailable = int(defaultSandboxTemplateWarmUpReplica)
+			}
+		}
+	}
+	return nil
+}
+
+func (f *fakeSandboxTemplateClient) DeleteTemplate(name string) error {
+	f.deleteCalls = append(f.deleteCalls, name)
+	if _, ok := f.templates[name]; !ok {
+		return fmt.Errorf("template %q not found", name)
+	}
+	delete(f.templates, name)
 	return nil
 }
 
@@ -274,6 +299,134 @@ func TestSandboxTemplateServiceEnsureTemplateActiveWaitsUntilReady(t *testing.T)
 	}
 	if len(fakeClient.statusChangeCalls) != 0 {
 		t.Fatalf("expected no status changes for ready template, got %d", len(fakeClient.statusChangeCalls))
+	}
+}
+
+func TestSandboxTemplateServiceWaitTemplateReadyWithRecoveryReactivatesStuckTemplate(t *testing.T) {
+	t.Parallel()
+
+	fakeClient := newFakeSandboxTemplateClient()
+	fakeClient.readyAfterStatusChanges = 2
+	fakeClient.templates["stuck-template"] = &sandboxtemplate.TemplateInfo{
+		TemplateName:  "stuck-template",
+		RefImage:      "harbor.example.com/custom:1.0.0",
+		Status:        sandboxtemplate.TemplateStatusActive,
+		WarmUpReplica: 1,
+		EcpStatus: &sandboxtemplate.TemplateEcpStatus{
+			Ready:             false,
+			WarmSizeAvailable: 0,
+		},
+	}
+	svc := &SandboxTemplateService{
+		clientFactory: func() (sandboxTemplateClient, error) {
+			return fakeClient, nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	info, err := svc.WaitTemplateReadyWithRecovery(ctx, "stuck-template", SandboxTemplateReadyWaitOptions{
+		InitialBackoff:      time.Millisecond,
+		MaxBackoff:          time.Millisecond,
+		RecoveryAfter:       time.Millisecond,
+		MaxRecoveryAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("WaitTemplateReadyWithRecovery returned error: %v", err)
+	}
+	if info.TemplateName != "stuck-template" {
+		t.Fatalf("expected stuck-template, got %q", info.TemplateName)
+	}
+	expected := []sandboxtemplate.TemplateStatus{
+		sandboxtemplate.TemplateStatusDeactivated,
+		sandboxtemplate.TemplateStatusActive,
+	}
+	if len(fakeClient.statusChangeCalls) != len(expected) {
+		t.Fatalf("expected recovery status changes %#v, got %#v", expected, fakeClient.statusChangeCalls)
+	}
+	for i := range expected {
+		if fakeClient.statusChangeCalls[i] != expected[i] {
+			t.Fatalf("expected recovery status changes %#v, got %#v", expected, fakeClient.statusChangeCalls)
+		}
+	}
+}
+
+func TestSandboxTemplateServiceWaitTemplateReadyWithRecoveryDeletedTemplateFailsWithoutRecovery(t *testing.T) {
+	t.Parallel()
+
+	fakeClient := newFakeSandboxTemplateClient()
+	fakeClient.templates["deleted-template"] = &sandboxtemplate.TemplateInfo{
+		TemplateName:  "deleted-template",
+		Status:        sandboxtemplate.TemplateStatusDeleted,
+		WarmUpReplica: 1,
+		EcpStatus: &sandboxtemplate.TemplateEcpStatus{
+			Ready: false,
+		},
+	}
+	svc := &SandboxTemplateService{
+		clientFactory: func() (sandboxTemplateClient, error) {
+			return fakeClient, nil
+		},
+	}
+
+	_, err := svc.WaitTemplateReadyWithRecovery(context.Background(), "deleted-template", SandboxTemplateReadyWaitOptions{
+		InitialBackoff:      time.Millisecond,
+		MaxBackoff:          time.Millisecond,
+		RecoveryAfter:       time.Millisecond,
+		MaxRecoveryAttempts: 1,
+	})
+	if err == nil {
+		t.Fatalf("expected deleted template error")
+	}
+	if len(fakeClient.statusChangeCalls) != 0 {
+		t.Fatalf("expected no recovery status changes, got %#v", fakeClient.statusChangeCalls)
+	}
+}
+
+func TestSandboxTemplateServiceDeleteTemplateAfterDeactivate(t *testing.T) {
+	t.Parallel()
+
+	fakeClient := newFakeSandboxTemplateClient()
+	fakeClient.templates["custom-template"] = &sandboxtemplate.TemplateInfo{
+		TemplateName: "custom-template",
+		Status:       sandboxtemplate.TemplateStatusActive,
+	}
+	svc := &SandboxTemplateService{
+		clientFactory: func() (sandboxTemplateClient, error) {
+			return fakeClient, nil
+		},
+	}
+
+	if err := svc.DeleteTemplateAfterDeactivate("custom-template"); err != nil {
+		t.Fatalf("DeleteTemplateAfterDeactivate returned error: %v", err)
+	}
+	if len(fakeClient.statusChangeCalls) != 1 || fakeClient.statusChangeCalls[0] != sandboxtemplate.TemplateStatusDeactivated {
+		t.Fatalf("expected deactivation before delete, got %#v", fakeClient.statusChangeCalls)
+	}
+	if len(fakeClient.deleteCalls) != 1 || fakeClient.deleteCalls[0] != "custom-template" {
+		t.Fatalf("expected template delete call, got %#v", fakeClient.deleteCalls)
+	}
+	if _, ok := fakeClient.templates["custom-template"]; ok {
+		t.Fatalf("expected template to be removed from fake client")
+	}
+}
+
+func TestSandboxTemplateServiceDeleteTemplateAfterDeactivateIgnoresMissingTemplate(t *testing.T) {
+	t.Parallel()
+
+	fakeClient := newFakeSandboxTemplateClient()
+	svc := &SandboxTemplateService{
+		clientFactory: func() (sandboxTemplateClient, error) {
+			return fakeClient, nil
+		},
+	}
+
+	if err := svc.DeleteTemplateAfterDeactivate("missing-template"); err != nil {
+		t.Fatalf("DeleteTemplateAfterDeactivate should ignore missing template, got: %v", err)
+	}
+	if len(fakeClient.statusChangeCalls) != 0 || len(fakeClient.deleteCalls) != 0 {
+		t.Fatalf("expected no lifecycle calls for missing template, status=%#v delete=%#v", fakeClient.statusChangeCalls, fakeClient.deleteCalls)
 	}
 }
 

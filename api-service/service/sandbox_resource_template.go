@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	log "api-service/logger"
 	sandbox "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go"
 	sandboxtemplate "git.garena.com/shopee/common/agent-sandbox/agent-sandbox-go/template"
 )
@@ -17,12 +18,16 @@ const (
 	defaultSandboxTemplatePort          = uint32(49999)
 	defaultSandboxTemplateWarmUpReplica = int32(1)
 	defaultSandboxTemplateReadyPoll     = 2 * time.Second
+	defaultSandboxTemplateMaxReadyPoll  = 30 * time.Second
+	defaultSandboxTemplateRecoveryAfter = 3 * time.Minute
+	defaultSandboxTemplateMaxRecoveries = 3
 )
 
 type sandboxTemplateClient interface {
 	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
 	CreateTemplate(opts sandboxtemplate.CreateTemplateOpts) (*sandboxtemplate.TemplateInfo, error)
 	ChangeTemplateStatus(name string, status sandboxtemplate.TemplateStatus) error
+	DeleteTemplate(name string) error
 }
 
 type SandboxTemplateCreateSpec struct {
@@ -46,6 +51,22 @@ func (e *SandboxTemplateValidationError) Error() string {
 
 type SandboxTemplateService struct {
 	clientFactory func() (sandboxTemplateClient, error)
+}
+
+type SandboxTemplateReadyWaitOptions struct {
+	InitialBackoff      time.Duration
+	MaxBackoff          time.Duration
+	RecoveryAfter       time.Duration
+	MaxRecoveryAttempts int
+}
+
+func DefaultSandboxTemplateReadyWaitOptions() SandboxTemplateReadyWaitOptions {
+	return SandboxTemplateReadyWaitOptions{
+		InitialBackoff:      defaultSandboxTemplateReadyPoll,
+		MaxBackoff:          defaultSandboxTemplateMaxReadyPoll,
+		RecoveryAfter:       defaultSandboxTemplateRecoveryAfter,
+		MaxRecoveryAttempts: defaultSandboxTemplateMaxRecoveries,
+	}
 }
 
 func NewSandboxTemplateService(apiKey, apiURL string) *SandboxTemplateService {
@@ -282,6 +303,17 @@ func (s *SandboxTemplateService) CreateTemplate(spec SandboxTemplateCreateSpec) 
 	return info, nil
 }
 
+func (s *SandboxTemplateService) CreateTemplateAndWaitReady(ctx context.Context, spec SandboxTemplateCreateSpec) (*sandboxtemplate.TemplateInfo, error) {
+	info, err := s.CreateTemplate(spec)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil || strings.TrimSpace(info.TemplateName) == "" {
+		return nil, fmt.Errorf("created sandbox template returned empty name")
+	}
+	return s.WaitTemplateReadyWithRecovery(ctx, info.TemplateName, DefaultSandboxTemplateReadyWaitOptions())
+}
+
 func (s *SandboxTemplateService) ChangeTemplateStatus(name string, status sandboxtemplate.TemplateStatus) error {
 	templateName := strings.TrimSpace(name)
 	if templateName == "" {
@@ -296,6 +328,46 @@ func (s *SandboxTemplateService) ChangeTemplateStatus(name string, status sandbo
 		return fmt.Errorf("failed to change sandbox template %q status: %w", templateName, err)
 	}
 	return nil
+}
+
+func (s *SandboxTemplateService) DeleteTemplate(name string) error {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return &SandboxTemplateValidationError{Message: "name is required"}
+	}
+
+	client, err := s.clientFactory()
+	if err != nil {
+		return fmt.Errorf("failed to initialize sandbox template client: %w", err)
+	}
+	if err := client.DeleteTemplate(templateName); err != nil {
+		return fmt.Errorf("failed to delete sandbox template %q: %w", templateName, err)
+	}
+	return nil
+}
+
+func (s *SandboxTemplateService) DeleteTemplateAfterDeactivate(name string) error {
+	templateName := strings.TrimSpace(name)
+	if templateName == "" {
+		return &SandboxTemplateValidationError{Message: "name is required"}
+	}
+
+	info, err := s.GetTemplate(templateName)
+	if err != nil {
+		if IsSandboxTemplateNotFoundError(err) {
+			return nil
+		}
+		return err
+	}
+	if info != nil && SandboxTemplateStatusIs(info, "deleted") {
+		return nil
+	}
+	if info != nil && !SandboxTemplateStatusIs(info, "deactivated") {
+		if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusDeactivated); err != nil {
+			return err
+		}
+	}
+	return s.DeleteTemplate(templateName)
 }
 
 func (s *SandboxTemplateService) EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error) {
@@ -370,22 +442,42 @@ func (s *SandboxTemplateService) EnsureTemplateInactiveNoWait(name string) (*san
 }
 
 func (s *SandboxTemplateService) WaitTemplateReady(ctx context.Context, name string, pollInterval time.Duration) (*sandboxtemplate.TemplateInfo, error) {
+	opts := DefaultSandboxTemplateReadyWaitOptions()
+	opts.InitialBackoff = pollInterval
+	opts.MaxBackoff = pollInterval
+	opts.RecoveryAfter = 0
+	opts.MaxRecoveryAttempts = 0
+	return s.WaitTemplateReadyWithRecovery(ctx, name, opts)
+}
+
+func (s *SandboxTemplateService) WaitTemplateReadyWithRecovery(ctx context.Context, name string, opts SandboxTemplateReadyWaitOptions) (*sandboxtemplate.TemplateInfo, error) {
 	templateName := strings.TrimSpace(name)
 	if templateName == "" {
 		return nil, &SandboxTemplateValidationError{Message: "name is required"}
 	}
-	if pollInterval <= 0 {
-		pollInterval = defaultSandboxTemplateReadyPoll
+	if opts.InitialBackoff <= 0 {
+		opts.InitialBackoff = defaultSandboxTemplateReadyPoll
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = defaultSandboxTemplateMaxReadyPoll
+	}
+	if opts.MaxBackoff < opts.InitialBackoff {
+		opts.MaxBackoff = opts.InitialBackoff
 	}
 
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	backoff := opts.InitialBackoff
+	startedAt := time.Now()
+	lastRecoveryAt := startedAt
+	recoveryAttempts := 0
+	var lastInfo *sandboxtemplate.TemplateInfo
+	var lastRecoveryErr error
 
 	for {
 		info, err := s.GetTemplate(templateName)
 		if err != nil {
 			return nil, err
 		}
+		lastInfo = info
 		if SandboxTemplateStatusIs(info, "deleted") {
 			return nil, fmt.Errorf("sandbox template %q is deleted", templateName)
 		}
@@ -393,12 +485,84 @@ func (s *SandboxTemplateService) WaitTemplateReady(ctx context.Context, name str
 			return info, nil
 		}
 
+		if opts.RecoveryAfter > 0 &&
+			opts.MaxRecoveryAttempts > 0 &&
+			recoveryAttempts < opts.MaxRecoveryAttempts &&
+			time.Since(lastRecoveryAt) >= opts.RecoveryAfter {
+			recoveryAttempts++
+			lastRecoveryAt = time.Now()
+			log.Infof("sandbox template %s not ready; recovery attempt %d/%d via deactivate/activate; last=%s",
+				templateName, recoveryAttempts, opts.MaxRecoveryAttempts, formatSandboxTemplateReadyState(info))
+			if err := s.reactivateTemplate(templateName); err != nil {
+				lastRecoveryErr = err
+				log.Warnf("sandbox template %s recovery attempt %d/%d failed: %v",
+					templateName, recoveryAttempts, opts.MaxRecoveryAttempts, err)
+			}
+			backoff = opts.InitialBackoff
+		}
+
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("sandbox template %q did not become ready: %w", templateName, ctx.Err())
-		case <-ticker.C:
+			message := fmt.Sprintf(
+				"sandbox template %q did not become ready after %s: %v; last=%s",
+				templateName,
+				time.Since(startedAt).Round(time.Second),
+				ctx.Err(),
+				formatSandboxTemplateReadyState(lastInfo),
+			)
+			if lastRecoveryErr != nil {
+				message += fmt.Sprintf("; last recovery error=%v", lastRecoveryErr)
+			}
+			return nil, fmt.Errorf("%s", message)
+		case <-time.After(backoff):
+			backoff = nextSandboxTemplateReadyBackoff(backoff, opts.MaxBackoff)
 		}
 	}
+}
+
+func (s *SandboxTemplateService) reactivateTemplate(templateName string) error {
+	if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusDeactivated); err != nil {
+		return fmt.Errorf("failed to deactivate sandbox template %q for recovery: %w", templateName, err)
+	}
+	if err := s.ChangeTemplateStatus(templateName, sandboxtemplate.TemplateStatusActive); err != nil {
+		return fmt.Errorf("failed to activate sandbox template %q for recovery: %w", templateName, err)
+	}
+	return nil
+}
+
+func nextSandboxTemplateReadyBackoff(current, max time.Duration) time.Duration {
+	if current <= 0 {
+		current = defaultSandboxTemplateReadyPoll
+	}
+	next := current * 2
+	if next > max {
+		return max
+	}
+	return next
+}
+
+func formatSandboxTemplateReadyState(info *sandboxtemplate.TemplateInfo) string {
+	if info == nil {
+		return "<nil>"
+	}
+	status := SandboxTemplateStatus(info)
+	if status == "" {
+		status = "unknown"
+	}
+	if info.EcpStatus == nil {
+		return fmt.Sprintf("status=%s ready=false ecp_status=<nil>", status)
+	}
+	target := int(info.WarmUpReplica)
+	if target <= 0 {
+		target = int(defaultSandboxTemplateWarmUpReplica)
+	}
+	return fmt.Sprintf(
+		"status=%s ready=%v warm=%d/%d",
+		status,
+		info.EcpStatus.Ready,
+		info.EcpStatus.WarmSizeAvailable,
+		target,
+	)
 }
 
 func (s *SandboxTemplateService) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {

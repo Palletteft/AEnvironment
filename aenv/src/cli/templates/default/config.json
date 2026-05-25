@@ -18,7 +18,6 @@
   },
   "deployConfig": {
     "backend": "sandbox",
-    "sandbox_template": "base",
     "cpu": "1",
     "memory": "2Gi",
     "os": "linux",
