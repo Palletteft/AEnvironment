@@ -12,10 +12,10 @@ import (
 	apimodels "api-service/models"
 	backend "envhub/models"
 
+	log "api-service/logger"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
-	log "api-service/logger"
 )
 
 // ToolsDiscoveryService creates a temporary env instance, calls MCP list_tools,
@@ -140,12 +140,7 @@ func (s *ToolsDiscoveryService) DiscoverAndUpdateTools(env *backend.Env) {
 	allTools := customTools
 	capabilities := GetCapabilitiesFromDeployConfig(env.DeployConfig)
 	if capabilities == nil {
-		// 与 SandboxEnvInstanceService.resolveTemplate 对齐：未配置 sandbox_template 时默认 base
-		template := getSandboxTemplate(env)
-		if template == "" {
-			template = "base"
-		}
-		capabilities = GetCapabilitiesForTemplate(template)
+		capabilities = GetCapabilitiesForTemplate("base")
 	}
 	if len(capabilities) > 0 {
 		builtinTools := GenerateBuiltinTools(capabilities)
@@ -364,13 +359,8 @@ func (s *ToolsDiscoveryService) listTools(ctx context.Context, backend string, i
 	return listMCPTools(ctx, mcpURL, mcpToken)
 }
 
-func getSandboxTemplate(env *backend.Env) string {
-	if dc := env.DeployConfig; dc != nil {
-		if t, ok := dc["sandbox_template"].(string); ok {
-			return t
-		}
-	}
-	return ""
+func getSandboxTemplate(_ *backend.Env) string {
+	return "base"
 }
 
 // waitForHealthy polls the health endpoint until it returns 200 or the timeout expires.

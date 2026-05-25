@@ -21,8 +21,8 @@ func main() {
 	envhubBase := flag.String("envhub", "https://compass.llm.test.shopee.io/aenv-envhub", "Envhub backend base URL (e.g. http://envhub.internal), leave empty to use direct HTTP download")
 	pipelineAPIKey := flag.String("pipeline-api-key", "", "API key for envhub pipeline endpoints (X-Api-Key header)")
 	taskTimeout := flag.Duration("task-timeout", 90*time.Minute, "Max duration for a single build task, 0 means no timeout")
-	sandboxAPIKey := flag.String("sandbox-api-key", os.Getenv("SANDBOX_API_KEY"), "Agent Sandbox API key for auto template creation")
-	sandboxAPIURL := flag.String("sandbox-api-url", os.Getenv("SANDBOX_API_URL"), "Agent Sandbox API URL for auto template creation")
+	sandboxAPIKey := flag.String("sandbox-api-key", os.Getenv("SANDBOX_API_KEY"), "deprecated; sandbox templates are created by api-service at sandbox startup")
+	sandboxAPIURL := flag.String("sandbox-api-url", os.Getenv("SANDBOX_API_URL"), "deprecated; sandbox templates are created by api-service at sandbox startup")
 	cosignCommand := flag.String("cosign-command", worker.DefaultCosignCommand, "Command used to sign built Docker images")
 	cosignKey := flag.String("cosign-key", worker.DefaultCosignKey, "KMS key used by cosign when signing built Docker images")
 	diskSoftPercent := flag.Int("disk-soft-percent", worker.DefaultGCConfig().DiskSoftPercent, "Disk usage percent that pauses starting queued builds")
@@ -42,11 +42,7 @@ func main() {
 	options := []worker.PoolOption{
 		worker.WithImageSigner(worker.NewCosignImageSigner(*cosignCommand, *cosignKey)),
 	}
-	if *sandboxAPIKey != "" {
-		options = append(options, worker.WithAutoSandboxTemplateManager(worker.NewSDKSandboxTemplateManager(*sandboxAPIKey, *sandboxAPIURL)))
-	} else {
-		log.Printf("warn: sandbox API key not configured; auto template creation will fail for envs without deploy_config.sandbox_template")
-	}
+	_, _ = sandboxAPIKey, sandboxAPIURL
 	if *dockerPoolsJSON != "" {
 		dockerPools, err := worker.ParseDockerPoolsJSON(*dockerPoolsJSON)
 		if err != nil {

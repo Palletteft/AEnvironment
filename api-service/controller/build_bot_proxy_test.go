@@ -149,10 +149,9 @@ func TestBuildBotProxyRoutesTaskStreamToTriggerTarget(t *testing.T) {
 		t.Fatalf("decode forwarded trigger body: %v", err)
 	}
 	expectedForwarded := map[string]interface{}{
-		"env_name":                 "env",
-		"version":                  "v1",
-		"uss_url":                  "uss://",
-		"prepare_sandbox_template": true,
+		"env_name": "env",
+		"version":  "v1",
+		"uss_url":  "uss://",
 	}
 	if len(forwardedTrigger) != len(expectedForwarded) {
 		t.Fatalf("forwarded trigger body=%#v want %#v", forwardedTrigger, expectedForwarded)

@@ -575,7 +575,7 @@ func (p *Pool) processTask(workerID int, t *Task) {
 	t.appendLog(fmt.Sprintf("  docker:  pool=%s socket=%s", dockerPool.ID, dockerPool.Socket))
 	t.appendLog(fmt.Sprintf("  started: %s  timeout: %s", now.Format("2006-01-02 15:04:05"), timeoutDesc))
 	if t.PrepareSandboxTemplate {
-		t.appendLog("  sandbox template preparation: enabled")
+		t.appendLog("  sandbox template preparation: skipped (templates are created when sandboxes start)")
 	}
 	if usage, err := p.currentDiskUsage(dockerPool); err == nil {
 		t.appendLog(fmt.Sprintf("  disk: path=%s used=%d%% free=%s total=%s", usage.Path, usage.UsedPercent, formatBytes(usage.FreeBytes), formatBytes(usage.TotalBytes)))
@@ -595,10 +595,7 @@ func (p *Pool) processTask(workerID int, t *Task) {
 		p.cleanupBuildDirAndPersistIfActive(t, dockerPool.WorkDir, absDir)
 	}()
 
-	totalSteps := 2
-	if t.PrepareSandboxTemplate {
-		totalSteps = 4
-	}
+	totalSteps := 3
 
 	// Step 1: download
 	t.appendLog("")
@@ -627,21 +624,11 @@ func (p *Pool) processTask(workerID int, t *Task) {
 		return
 	}
 
-	if t.PrepareSandboxTemplate {
-		t.appendLog("")
-		t.appendLog("─── Step 3/4: Sign built image ───")
-		env, image, err := p.signBuiltImage(ctx, t, buildWorkDir)
-		if err != nil {
-			p.failTask(t, fmt.Sprintf("image signing failed: %v", err))
-			return
-		}
-
-		t.appendLog("")
-		t.appendLog("─── Step 4/4: Prepare sandbox template ───")
-		if err := p.ensureAutoSandboxTemplate(ctx, t, env, image); err != nil {
-			p.failTask(t, fmt.Sprintf("sandbox template preparation failed: %v", err))
-			return
-		}
+	t.appendLog("")
+	t.appendLog(fmt.Sprintf("─── Step 3/%d: Sign built image ───", totalSteps))
+	if _, _, err := p.signBuiltImage(ctx, t, buildWorkDir); err != nil {
+		p.failTask(t, fmt.Sprintf("image signing failed: %v", err))
+		return
 	}
 
 	fin := time.Now()

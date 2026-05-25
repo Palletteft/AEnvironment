@@ -2,9 +2,8 @@ package service
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,12 +19,19 @@ import (
 	"github.com/google/uuid"
 )
 
-const sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
+const (
+	sandboxMetaKeyImage = "e2b.agents.kruise.io/image"
+
+	defaultSandboxCreateTimeout        = 20 * time.Minute
+	defaultSandboxTemplateReadyTimeout = 15 * time.Minute
+
+	sandboxCreateTimeoutEnv        = "AENV_SANDBOX_CREATE_TIMEOUT"
+	sandboxTemplateReadyTimeoutEnv = "AENV_SANDBOX_TEMPLATE_READY_TIMEOUT"
+)
 
 type sandboxTemplateLifecycleManager interface {
-	GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error)
-	EnsureTemplateActive(ctx context.Context, name string) (*sandboxtemplate.TemplateInfo, error)
-	EnsureTemplateInactiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error)
+	CreateTemplateAndWaitReady(ctx context.Context, spec SandboxTemplateCreateSpec) (*sandboxtemplate.TemplateInfo, error)
+	DeleteTemplateAfterDeactivate(name string) error
 }
 
 type resolvedSandboxTemplate struct {
@@ -61,7 +67,7 @@ func NewSandboxEnvInstanceService(apiKey, apiURL string, store SandboxStore) *Sa
 }
 
 func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models.EnvInstance, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), sandboxCreateTimeout())
 	defer cancel()
 
 	template := s.resolveTemplate(req)
@@ -86,6 +92,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	var sandboxID string
 	var tunnelHeaders map[string]string
 	connected := instanceID != ""
+	createdTemplate := ""
 
 	if instanceID != "" {
 		log.Infof("sandbox connect request: instance_id=%s timeout=%d", instanceID, timeout)
@@ -103,6 +110,9 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 		}
 		template = resolvedTemplate.Name
 		usesAutoTemplate = resolvedTemplate.UsesAuto
+		if usesAutoTemplate {
+			createdTemplate = template
+		}
 
 		meta := map[string]string{}
 		if image := req.GetImage(); image != "" && !usesAutoTemplate {
@@ -130,6 +140,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 
 		createdSb, err := sandbox.NewSandbox(ctx, opts)
 		if err != nil {
+			s.deleteCreatedTemplateAfterCreateFailure(createdTemplate)
 			return nil, fmt.Errorf("failed to create sandbox: %w", err)
 		}
 		sb = createdSb
@@ -143,6 +154,7 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 			if _, killErr := sb.Kill(); killErr != nil {
 				log.Warnf("failed to kill sandbox %s after readiness failure: %v", sandboxID, killErr)
 			}
+			s.deleteCreatedTemplateAfterCreateFailure(createdTemplate)
 		}
 		return nil, fmt.Errorf("sandbox %s did not become ready: %w", sandboxID, err)
 	}
@@ -211,6 +223,39 @@ func (s *SandboxEnvInstanceService) CreateEnvInstance(req *backend.Env) (*models
 	return instance, nil
 }
 
+func sandboxCreateTimeout() time.Duration {
+	return durationFromEnv(sandboxCreateTimeoutEnv, defaultSandboxCreateTimeout)
+}
+
+func sandboxTemplateReadyTimeout() time.Duration {
+	return durationFromEnv(sandboxTemplateReadyTimeoutEnv, defaultSandboxTemplateReadyTimeout)
+}
+
+func durationFromEnv(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	if duration, err := time.ParseDuration(raw); err == nil && duration > 0 {
+		return duration
+	}
+	if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	log.Warnf("invalid duration %s=%q; using default %s", name, raw, fallback)
+	return fallback
+}
+
+func (s *SandboxEnvInstanceService) deleteCreatedTemplateAfterCreateFailure(template string) {
+	template = strings.TrimSpace(template)
+	if template == "" || isDefaultSandboxTemplate(template) || s.templateManager == nil {
+		return
+	}
+	if err := s.templateManager.DeleteTemplateAfterDeactivate(template); err != nil {
+		log.Warnf("failed to delete sandbox template %s after sandbox create failure: %v", template, err)
+	}
+}
+
 func (s *SandboxEnvInstanceService) GetEnvInstance(id string) (*models.EnvInstance, error) {
 	info, err := s.getSandboxInfo(id, s.connectionConfig)
 	if err != nil {
@@ -277,12 +322,12 @@ func (s *SandboxEnvInstanceService) DeleteEnvInstance(id string) error {
 		}
 	}
 
-	s.deactivateTemplateAfterDelete(ctx, id, deletedInfo)
+	s.deleteTemplateAfterSandboxDelete(ctx, id, deletedInfo)
 	log.Infof("sandbox deleted: id=%s", id)
 	return nil
 }
 
-func (s *SandboxEnvInstanceService) deactivateTemplateAfterDelete(ctx context.Context, deletedID string, deletedInfo *SandboxInstanceInfo) {
+func (s *SandboxEnvInstanceService) deleteTemplateAfterSandboxDelete(ctx context.Context, deletedID string, deletedInfo *SandboxInstanceInfo) {
 	if s.templateManager == nil || deletedInfo == nil {
 		return
 	}
@@ -294,7 +339,7 @@ func (s *SandboxEnvInstanceService) deactivateTemplateAfterDelete(ctx context.Co
 
 	items, err := s.Store.List(ctx, "")
 	if err != nil {
-		log.Warnf("failed to list sandbox metadata before deactivating template %s: %v", template, err)
+		log.Warnf("failed to list sandbox metadata before deleting template %s: %v", template, err)
 		return
 	}
 	for id, info := range items {
@@ -302,16 +347,16 @@ func (s *SandboxEnvInstanceService) deactivateTemplateAfterDelete(ctx context.Co
 			continue
 		}
 		if strings.TrimSpace(info.Template) == template {
-			log.Infof("skip deactivating sandbox template %s; still used by sandbox %s", template, id)
+			log.Infof("skip deleting sandbox template %s; still used by sandbox %s", template, id)
 			return
 		}
 	}
 
-	if _, err := s.templateManager.EnsureTemplateInactiveNoWait(template); err != nil {
-		log.Warnf("failed to deactivate sandbox template %s after sandbox %s delete: %v", template, deletedID, err)
+	if err := s.templateManager.DeleteTemplateAfterDeactivate(template); err != nil {
+		log.Warnf("failed to delete sandbox template %s after sandbox %s delete: %v", template, deletedID, err)
 		return
 	}
-	log.Infof("sandbox template deactivated after last sandbox delete: template=%s sandbox=%s", template, deletedID)
+	log.Infof("sandbox template deleted after last sandbox delete: template=%s sandbox=%s", template, deletedID)
 }
 
 func (s *SandboxEnvInstanceService) ListEnvInstances(envName string) ([]*models.EnvInstance, error) {
@@ -380,14 +425,6 @@ func (s *SandboxEnvInstanceService) initMcpGatewayToken(ctx context.Context, sb 
 }
 
 func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
-	if env == nil {
-		return "base"
-	}
-	if dc := env.DeployConfig; dc != nil {
-		if t, ok := dc["sandbox_template"].(string); ok && t != "" {
-			return t
-		}
-	}
 	return "base"
 }
 
@@ -401,47 +438,47 @@ func isDefaultSandboxTemplate(template string) bool {
 }
 
 func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context, env *backend.Env) (resolvedSandboxTemplate, error) {
-	template := s.resolveTemplate(env)
-	resolved := resolvedSandboxTemplate{Name: template}
-
-	if template != "base" {
-		if s.templateManager == nil {
-			return resolved, nil
-		}
-		if _, err := s.templateManager.EnsureTemplateActive(ctx, template); err != nil {
-			return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate sandbox template %q: %w", template, err)
-		}
-		return resolved, nil
-	}
-
 	if env == nil || env.GetImage() == "" || s.templateManager == nil {
-		return resolved, nil
+		return resolvedSandboxTemplate{Name: s.resolveTemplate(env)}, nil
 	}
 
-	autoTemplate := autoSandboxTemplateName(env.Name, env.Version)
-	info, err := s.templateManager.GetTemplate(autoTemplate)
-	if err != nil {
-		if IsSandboxTemplateNotFoundError(err) {
-			return resolved, nil
-		}
-		return resolvedSandboxTemplate{}, fmt.Errorf("failed to inspect auto sandbox template %q: %w", autoTemplate, err)
+	cpu := deployConfigString(env.DeployConfig, "cpu")
+	if strings.TrimSpace(cpu) == "" {
+		return resolvedSandboxTemplate{}, fmt.Errorf("deploy_config.cpu is required to create sandbox template")
 	}
-	if info == nil {
-		return resolved, nil
-	}
-	if info.RefImage != "" && info.RefImage != env.GetImage() {
-		log.Warnf("auto sandbox template %s image mismatch: template=%s env=%s; falling back to base template image metadata",
-			autoTemplate, info.RefImage, env.GetImage())
-		return resolved, nil
+	memory := deployConfigString(env.DeployConfig, "memory")
+	if strings.TrimSpace(memory) == "" {
+		return resolvedSandboxTemplate{}, fmt.Errorf("deploy_config.memory is required to create sandbox template")
 	}
 
-	if _, err := s.templateManager.EnsureTemplateActive(ctx, autoTemplate); err != nil {
-		return resolvedSandboxTemplate{}, fmt.Errorf("failed to activate auto sandbox template %q: %w", autoTemplate, err)
+	templateName := uniqueSandboxTemplateName(env.Name, env.Version)
+	readyCtx, cancel := context.WithTimeout(ctx, sandboxTemplateReadyTimeout())
+	defer cancel()
+
+	if _, err := s.templateManager.CreateTemplateAndWaitReady(readyCtx, SandboxTemplateCreateSpec{
+		Name:            templateName,
+		RefImage:        env.GetImage(),
+		CPU:             cpu,
+		Memory:          memory,
+		Port:            defaultSandboxTemplatePort,
+		HealthCheckPort: defaultSandboxTemplatePort,
+		WarmUpReplica:   defaultSandboxTemplateWarmUpReplica,
+		TTLSeconds:      0,
+	}); err != nil {
+		return resolvedSandboxTemplate{}, fmt.Errorf("failed to create sandbox template %q: %w", templateName, err)
 	}
-	return resolvedSandboxTemplate{Name: autoTemplate, UsesAuto: true}, nil
+	return resolvedSandboxTemplate{Name: templateName, UsesAuto: true}, nil
 }
 
-func autoSandboxTemplateName(envName, version string) string {
+func uniqueSandboxTemplateName(envName, version string) string {
+	random := strings.ReplaceAll(uuid.NewString(), "-", "")
+	if len(random) > 12 {
+		random = random[:12]
+	}
+	return sandboxTemplateName(envName, version, random)
+}
+
+func sandboxTemplateName(envName, version, random string) string {
 	const (
 		prefix = "aenv"
 		maxLen = 63
@@ -449,6 +486,9 @@ func autoSandboxTemplateName(envName, version string) string {
 	base := prefix + "-" + sanitizeSandboxTemplateNamePart(envName)
 	if v := sanitizeSandboxTemplateNamePart(version); v != "" {
 		base += "-" + v
+	}
+	if r := sanitizeSandboxTemplateNamePart(random); r != "" {
+		base += "-" + r
 	}
 	base = strings.Trim(base, "-")
 	if base == "" {
@@ -458,8 +498,13 @@ func autoSandboxTemplateName(envName, version string) string {
 		return base
 	}
 
-	sum := sha1.Sum([]byte(envName + ":" + version))
-	suffix := hex.EncodeToString(sum[:])[:10]
+	suffix := sanitizeSandboxTemplateNamePart(random)
+	if suffix == "" {
+		suffix = "sandbox"
+	}
+	if len(suffix) > 12 {
+		suffix = suffix[:12]
+	}
 	keep := maxLen - len(suffix) - 1
 	if keep < len(prefix) {
 		keep = len(prefix)
@@ -469,6 +514,22 @@ func autoSandboxTemplateName(envName, version string) string {
 		base = prefix
 	}
 	return base + "-" + suffix
+}
+
+func deployConfigString(config map[string]interface{}, key string) string {
+	if config == nil {
+		return ""
+	}
+	value, ok := config[key]
+	if !ok || value == nil {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	default:
+		return strings.TrimSpace(fmt.Sprintf("%v", v))
+	}
 }
 
 func sanitizeSandboxTemplateNamePart(value string) string {

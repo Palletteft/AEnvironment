@@ -151,7 +151,7 @@ class Environment:
         aenv_url: Optional[str] = None,
         aenv_data_url: Optional[str] = None,
         timeout: float = 60.0,
-        startup_timeout: float = 500.0,
+        startup_timeout: float = 1500.0,
         max_retries: int = 10,
         api_key: Optional[str] = None,
         skip_for_healthy: bool = False,

@@ -134,7 +134,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	// apply status filter
 	filtered := all
 	if len(statusFilter) > 0 {
-		filtered = all[:0]
+		filtered = make([]worker.Task, 0, len(all))
 		for _, t := range all {
 			if statusFilter[string(t.Status)] {
 				filtered = append(filtered, t)

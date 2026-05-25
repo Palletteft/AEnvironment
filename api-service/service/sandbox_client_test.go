@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,14 +17,42 @@ func newTestSandboxService() *SandboxEnvInstanceService {
 	return NewSandboxEnvInstanceService("fake-key", "https://fake.api", NewMemorySandboxStore())
 }
 
+func TestSandboxTimeoutDefaults(t *testing.T) {
+	t.Setenv(sandboxCreateTimeoutEnv, "")
+	t.Setenv(sandboxTemplateReadyTimeoutEnv, "")
+
+	if got := sandboxCreateTimeout(); got != 20*time.Minute {
+		t.Fatalf("expected create timeout 20m, got %s", got)
+	}
+	if got := sandboxTemplateReadyTimeout(); got != 15*time.Minute {
+		t.Fatalf("expected template ready timeout 15m, got %s", got)
+	}
+}
+
+func TestSandboxTimeoutEnvOverrides(t *testing.T) {
+	t.Setenv(sandboxCreateTimeoutEnv, "25m")
+	t.Setenv(sandboxTemplateReadyTimeoutEnv, "1200")
+
+	if got := sandboxCreateTimeout(); got != 25*time.Minute {
+		t.Fatalf("expected create timeout 25m, got %s", got)
+	}
+	if got := sandboxTemplateReadyTimeout(); got != 20*time.Minute {
+		t.Fatalf("expected template ready timeout 20m, got %s", got)
+	}
+}
+
 type fakeSandboxTemplateLifecycleManager struct {
 	templates     map[string]*sandboxtemplate.TemplateInfo
+	createSpecs   []SandboxTemplateCreateSpec
 	getCalls      []string
 	activeCalls   []string
 	inactiveCalls []string
+	deleteCalls   []string
 	getErr        error
 	activeErr     error
 	inactiveErr   error
+	createErr     error
+	deleteErr     error
 }
 
 func (f *fakeSandboxTemplateLifecycleManager) GetTemplate(name string) (*sandboxtemplate.TemplateInfo, error) {
@@ -52,6 +81,23 @@ func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateActive(_ context.Con
 	return &cloned, nil
 }
 
+func (f *fakeSandboxTemplateLifecycleManager) CreateTemplateAndWaitReady(_ context.Context, spec SandboxTemplateCreateSpec) (*sandboxtemplate.TemplateInfo, error) {
+	f.createSpecs = append(f.createSpecs, spec)
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	if f.templates == nil {
+		f.templates = map[string]*sandboxtemplate.TemplateInfo{}
+	}
+	info := &sandboxtemplate.TemplateInfo{
+		TemplateName: spec.Name,
+		RefImage:     spec.RefImage,
+	}
+	f.templates[spec.Name] = info
+	cloned := *info
+	return &cloned, nil
+}
+
 func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateInactiveNoWait(name string) (*sandboxtemplate.TemplateInfo, error) {
 	f.inactiveCalls = append(f.inactiveCalls, name)
 	if f.inactiveErr != nil {
@@ -66,15 +112,20 @@ func (f *fakeSandboxTemplateLifecycleManager) EnsureTemplateInactiveNoWait(name 
 	return &cloned, nil
 }
 
+func (f *fakeSandboxTemplateLifecycleManager) DeleteTemplateAfterDeactivate(name string) error {
+	f.deleteCalls = append(f.deleteCalls, name)
+	return f.deleteErr
+}
+
 // --- resolveTemplate ---
 
-func TestResolveTemplate_FromDeployConfig(t *testing.T) {
+func TestResolveTemplate_IgnoresDeployConfigSandboxTemplate(t *testing.T) {
 	svc := newTestSandboxService()
 	env := &backend.Env{
 		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl"},
 	}
-	if got := svc.resolveTemplate(env); got != "custom-tpl" {
-		t.Errorf("expected 'custom-tpl', got %q", got)
+	if got := svc.resolveTemplate(env); got != "base" {
+		t.Errorf("expected sandbox_template to be ignored, got %q", got)
 	}
 }
 
@@ -97,16 +148,9 @@ func TestResolveTemplate_IgnoresBuildConfig(t *testing.T) {
 	}
 }
 
-func TestResolveTemplateForCreate_ActivatesExplicitTemplate(t *testing.T) {
+func TestResolveTemplateForCreate_CreatesUniqueTemplateFromEnvConfig(t *testing.T) {
 	svc := newTestSandboxService()
-	manager := &fakeSandboxTemplateLifecycleManager{
-		templates: map[string]*sandboxtemplate.TemplateInfo{
-			"custom-tpl": {
-				TemplateName: "custom-tpl",
-				RefImage:     "harbor.example.com/demo:1.0.0",
-			},
-		},
-	}
+	manager := &fakeSandboxTemplateLifecycleManager{}
 	svc.templateManager = manager
 	env := &backend.Env{
 		Name:    "demo",
@@ -114,70 +158,97 @@ func TestResolveTemplateForCreate_ActivatesExplicitTemplate(t *testing.T) {
 		Artifacts: []backend.Artifact{
 			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
 		},
-		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl"},
+		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl", "cpu": "2C", "memory": "4Gi"},
 	}
 
 	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
 	if err != nil {
 		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
 	}
-	if resolved.Name != "custom-tpl" || resolved.UsesAuto {
-		t.Fatalf("expected explicit custom template, got %#v", resolved)
+	if !strings.HasPrefix(resolved.Name, "aenv-demo-1-0-0-") || !resolved.UsesAuto {
+		t.Fatalf("expected unique custom template, got %#v", resolved)
 	}
-	if len(manager.getCalls) != 0 {
-		t.Fatalf("expected explicit template activation without auto template inspection, got get=%v", manager.getCalls)
+	if len(manager.createSpecs) != 1 {
+		t.Fatalf("expected one template create, got %d", len(manager.createSpecs))
 	}
-	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != "custom-tpl" {
-		t.Fatalf("expected activation with warm-ready wait for explicit template, got %v", manager.activeCalls)
+	spec := manager.createSpecs[0]
+	if spec.Name != resolved.Name || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
+		t.Fatalf("unexpected template spec: %#v", spec)
 	}
 }
 
-func TestResolveTemplateForCreate_UsesAutoTemplateWhenAvailable(t *testing.T) {
+func TestResolveTemplateForCreate_CreatesDifferentTemplateNames(t *testing.T) {
 	svc := newTestSandboxService()
+	manager := &fakeSandboxTemplateLifecycleManager{}
+	svc.templateManager = manager
 	env := &backend.Env{
 		Name:    "demo",
 		Version: "1.0.0",
 		Artifacts: []backend.Artifact{
 			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
 		},
-		DeployConfig: map[string]interface{}{},
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
 	}
-	autoName := autoSandboxTemplateName(env.Name, env.Version)
-	manager := &fakeSandboxTemplateLifecycleManager{
-		templates: map[string]*sandboxtemplate.TemplateInfo{
-			autoName: &sandboxtemplate.TemplateInfo{
-				TemplateName: autoName,
-				RefImage:     "harbor.example.com/demo:1.0.0",
-			},
-		},
-	}
-	svc.templateManager = manager
 
-	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+	first, err := svc.resolveTemplateForCreate(context.Background(), env)
 	if err != nil {
 		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
 	}
-	if resolved.Name != autoName || !resolved.UsesAuto {
-		t.Fatalf("expected auto template %q, got %#v", autoName, resolved)
+	second, err := svc.resolveTemplateForCreate(context.Background(), env)
+	if err != nil {
+		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
 	}
-	if len(manager.activeCalls) != 1 || manager.activeCalls[0] != autoName {
-		t.Fatalf("expected activation with warm-ready wait for auto template %q, got %v", autoName, manager.activeCalls)
+	if first.Name == second.Name {
+		t.Fatalf("expected different template names, got %q", first.Name)
 	}
 }
 
-func TestResolveTemplateForCreate_FallsBackToBaseWhenAutoTemplateMissing(t *testing.T) {
+func TestUniqueSandboxTemplateNameUsesUUIDSuffix(t *testing.T) {
+	name := uniqueSandboxTemplateName("Demo Env", "1.0.0")
+	prefix := "aenv-demo-env-1-0-0-"
+	if !strings.HasPrefix(name, prefix) {
+		t.Fatalf("expected prefix %q, got %q", prefix, name)
+	}
+	suffix := strings.TrimPrefix(name, prefix)
+	if len(suffix) != 12 {
+		t.Fatalf("expected 12-character random suffix, got %q (%d)", suffix, len(suffix))
+	}
+	for _, r := range suffix {
+		if !((r >= 'a' && r <= 'f') || (r >= '0' && r <= '9')) {
+			t.Fatalf("expected lowercase hex suffix, got %q in %q", r, suffix)
+		}
+	}
+}
+
+func TestSandboxTemplateNameSanitizesAndPreservesRandomSuffixWhenTruncated(t *testing.T) {
+	random := "ABCDEF1234567890"
+	name := sandboxTemplateName(
+		"Very Long Env Name With Many Many Segments And Symbols !!!",
+		"Version 2026.05.22 Release Candidate",
+		random,
+	)
+
+	if len(name) > 63 {
+		t.Fatalf("expected template name <= 63 chars, got %d: %q", len(name), name)
+	}
+	if !strings.HasSuffix(name, "-abcdef123456") {
+		t.Fatalf("expected truncated name to preserve sanitized random suffix, got %q", name)
+	}
+	if strings.ContainsAny(name, " _!.") {
+		t.Fatalf("expected sanitized template name, got %q", name)
+	}
+}
+
+func TestResolveTemplateForCreate_FallsBackToBaseWithoutImage(t *testing.T) {
 	svc := newTestSandboxService()
 	manager := &fakeSandboxTemplateLifecycleManager{
 		templates: map[string]*sandboxtemplate.TemplateInfo{},
 	}
 	svc.templateManager = manager
 	env := &backend.Env{
-		Name:    "demo",
-		Version: "1.0.0",
-		Artifacts: []backend.Artifact{
-			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
-		},
-		DeployConfig: map[string]interface{}{},
+		Name:         "demo",
+		Version:      "1.0.0",
+		DeployConfig: map[string]interface{}{"cpu": "2C", "memory": "4Gi"},
 	}
 
 	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
@@ -192,7 +263,7 @@ func TestResolveTemplateForCreate_FallsBackToBaseWhenAutoTemplateMissing(t *test
 	}
 }
 
-func TestResolveTemplateForCreate_FallsBackToBaseOnImageMismatch(t *testing.T) {
+func TestResolveTemplateForCreate_RequiresCPUAndMemoryForCustomTemplate(t *testing.T) {
 	svc := newTestSandboxService()
 	env := &backend.Env{
 		Name:    "demo",
@@ -200,28 +271,13 @@ func TestResolveTemplateForCreate_FallsBackToBaseOnImageMismatch(t *testing.T) {
 		Artifacts: []backend.Artifact{
 			{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
 		},
-		DeployConfig: map[string]interface{}{},
+		DeployConfig: map[string]interface{}{"cpu": "2C"},
 	}
-	autoName := autoSandboxTemplateName(env.Name, env.Version)
-	manager := &fakeSandboxTemplateLifecycleManager{
-		templates: map[string]*sandboxtemplate.TemplateInfo{
-			autoName: &sandboxtemplate.TemplateInfo{
-				TemplateName: autoName,
-				RefImage:     "harbor.example.com/demo:old",
-			},
-		},
-	}
+	manager := &fakeSandboxTemplateLifecycleManager{}
 	svc.templateManager = manager
 
-	resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
-	if err != nil {
-		t.Fatalf("resolveTemplateForCreate returned error: %v", err)
-	}
-	if resolved.Name != "base" || resolved.UsesAuto {
-		t.Fatalf("expected base fallback, got %#v", resolved)
-	}
-	if len(manager.activeCalls) != 0 {
-		t.Fatalf("expected no activation calls, got %v", manager.activeCalls)
+	if _, err := svc.resolveTemplateForCreate(context.Background(), env); err == nil {
+		t.Fatalf("expected missing memory error")
 	}
 }
 
@@ -500,7 +556,6 @@ func TestCreateOptionsBuilding(t *testing.T) {
 			{Type: "image", Content: "harbor.example.com/sandbox-demo:1.1.0"},
 		},
 		DeployConfig: map[string]interface{}{
-			"sandbox_template":      "base",
 			"ttl":                   "60m",
 			"environment_variables": map[string]interface{}{"envNAME": "sandbox-demo", "envversion": "1.1.0"},
 			"owner":                 "api-caller",
@@ -626,7 +681,7 @@ func TestListEnvInstances_UsesStoredTTL(t *testing.T) {
 	}
 }
 
-func TestDeactivateTemplateAfterDelete_DeactivatesLastCustomTemplateInstance(t *testing.T) {
+func TestDeleteTemplateAfterSandboxDelete_DeletesLastCustomTemplateInstance(t *testing.T) {
 	store := NewMemorySandboxStore()
 	manager := &fakeSandboxTemplateLifecycleManager{
 		templates: map[string]*sandboxtemplate.TemplateInfo{
@@ -638,14 +693,14 @@ func TestDeactivateTemplateAfterDelete_DeactivatesLastCustomTemplateInstance(t *
 	svc.templateManager = manager
 
 	deleted := &SandboxInstanceInfo{Template: "custom-tpl"}
-	svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", deleted)
+	svc.deleteTemplateAfterSandboxDelete(context.Background(), "sb-1", deleted)
 
-	if len(manager.inactiveCalls) != 1 || manager.inactiveCalls[0] != "custom-tpl" {
-		t.Fatalf("expected custom template to be deactivated after last instance delete, got %v", manager.inactiveCalls)
+	if len(manager.deleteCalls) != 1 || manager.deleteCalls[0] != "custom-tpl" {
+		t.Fatalf("expected custom template to be deleted after last instance delete, got %v", manager.deleteCalls)
 	}
 }
 
-func TestDeactivateTemplateAfterDelete_SkipsDefaultTemplates(t *testing.T) {
+func TestDeleteTemplateAfterSandboxDelete_SkipsDefaultTemplates(t *testing.T) {
 	defaultTemplates := []string{"", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway"}
 	for _, template := range defaultTemplates {
 		t.Run(template, func(t *testing.T) {
@@ -653,16 +708,16 @@ func TestDeactivateTemplateAfterDelete_SkipsDefaultTemplates(t *testing.T) {
 			svc := newTestSandboxService()
 			svc.templateManager = manager
 
-			svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: template})
+			svc.deleteTemplateAfterSandboxDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: template})
 
-			if len(manager.inactiveCalls) != 0 {
-				t.Fatalf("expected default template %q not to be deactivated, got %v", template, manager.inactiveCalls)
+			if len(manager.deleteCalls) != 0 {
+				t.Fatalf("expected default template %q not to be deleted, got %v", template, manager.deleteCalls)
 			}
 		})
 	}
 }
 
-func TestDeactivateTemplateAfterDelete_SkipsWhenTemplateStillInUse(t *testing.T) {
+func TestDeleteTemplateAfterSandboxDelete_SkipsWhenTemplateStillInUse(t *testing.T) {
 	store := NewMemorySandboxStore()
 	if err := store.Save(context.Background(), "sb-2", &SandboxInstanceInfo{
 		EnvName:  "demo",
@@ -679,9 +734,9 @@ func TestDeactivateTemplateAfterDelete_SkipsWhenTemplateStillInUse(t *testing.T)
 	svc.Store = store
 	svc.templateManager = manager
 
-	svc.deactivateTemplateAfterDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: "custom-tpl"})
+	svc.deleteTemplateAfterSandboxDelete(context.Background(), "sb-1", &SandboxInstanceInfo{Template: "custom-tpl"})
 
-	if len(manager.inactiveCalls) != 0 {
-		t.Fatalf("expected shared custom template not to be deactivated, got %v", manager.inactiveCalls)
+	if len(manager.deleteCalls) != 0 {
+		t.Fatalf("expected shared custom template not to be deleted, got %v", manager.deleteCalls)
 	}
 }
