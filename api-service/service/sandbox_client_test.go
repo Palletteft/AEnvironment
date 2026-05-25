@@ -119,13 +119,23 @@ func (f *fakeSandboxTemplateLifecycleManager) DeleteTemplateAfterDeactivate(name
 
 // --- resolveTemplate ---
 
-func TestResolveTemplate_IgnoresDeployConfigSandboxTemplate(t *testing.T) {
+func TestResolveTemplate_UsesDeployConfigDefaultTemplate(t *testing.T) {
+	svc := newTestSandboxService()
+	env := &backend.Env{
+		DeployConfig: map[string]interface{}{"sandbox_template": "mcp-gateway"},
+	}
+	if got := svc.resolveTemplate(env); got != "mcp-gateway" {
+		t.Errorf("expected default sandbox_template to be used, got %q", got)
+	}
+}
+
+func TestResolveTemplate_IgnoresDeployConfigCustomTemplate(t *testing.T) {
 	svc := newTestSandboxService()
 	env := &backend.Env{
 		DeployConfig: map[string]interface{}{"sandbox_template": "custom-tpl"},
 	}
 	if got := svc.resolveTemplate(env); got != "base" {
-		t.Errorf("expected sandbox_template to be ignored, got %q", got)
+		t.Errorf("expected custom sandbox_template to be ignored, got %q", got)
 	}
 }
 
@@ -174,6 +184,37 @@ func TestResolveTemplateForCreate_CreatesUniqueTemplateFromEnvConfig(t *testing.
 	spec := manager.createSpecs[0]
 	if spec.Name != resolved.Name || spec.RefImage != "harbor.example.com/demo:1.0.0" || spec.CPU != "2C" || spec.Memory != "4Gi" {
 		t.Fatalf("unexpected template spec: %#v", spec)
+	}
+}
+
+func TestResolveTemplateForCreate_UsesExplicitDefaultTemplateWithoutAutoCreate(t *testing.T) {
+	svc := newTestSandboxService()
+	manager := &fakeSandboxTemplateLifecycleManager{}
+	svc.templateManager = manager
+	defaultTemplates := []string{"base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway", "openclaw"}
+
+	for _, template := range defaultTemplates {
+		t.Run(template, func(t *testing.T) {
+			env := &backend.Env{
+				Name:    "demo",
+				Version: "1.0.0",
+				Artifacts: []backend.Artifact{
+					{Type: "image", Content: "harbor.example.com/demo:1.0.0"},
+				},
+				DeployConfig: map[string]interface{}{"sandbox_template": template},
+			}
+
+			resolved, err := svc.resolveTemplateForCreate(context.Background(), env)
+			if err != nil {
+				t.Fatalf("resolveTemplateForCreate returned error: %v", err)
+			}
+			if resolved.Name != template || resolved.UsesAuto {
+				t.Fatalf("expected explicit default template %q without auto create, got %#v", template, resolved)
+			}
+		})
+	}
+	if len(manager.createSpecs) != 0 {
+		t.Fatalf("expected no auto template creates for default templates, got %d", len(manager.createSpecs))
 	}
 }
 
@@ -701,7 +742,7 @@ func TestDeleteTemplateAfterSandboxDelete_DeletesLastCustomTemplateInstance(t *t
 }
 
 func TestDeleteTemplateAfterSandboxDelete_SkipsDefaultTemplates(t *testing.T) {
-	defaultTemplates := []string{"", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway"}
+	defaultTemplates := []string{"", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway", "openclaw"}
 	for _, template := range defaultTemplates {
 		t.Run(template, func(t *testing.T) {
 			manager := &fakeSandboxTemplateLifecycleManager{templates: map[string]*sandboxtemplate.TemplateInfo{}}

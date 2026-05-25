@@ -425,12 +425,19 @@ func (s *SandboxEnvInstanceService) initMcpGatewayToken(ctx context.Context, sb 
 }
 
 func (s *SandboxEnvInstanceService) resolveTemplate(env *backend.Env) string {
+	template := ""
+	if env != nil {
+		template = deployConfigString(env.DeployConfig, "sandbox_template")
+	}
+	if isDefaultSandboxTemplate(template) && strings.TrimSpace(template) != "" {
+		return strings.TrimSpace(template)
+	}
 	return "base"
 }
 
 func isDefaultSandboxTemplate(template string) bool {
 	switch strings.ToLower(strings.TrimSpace(template)) {
-	case "", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway":
+	case "", "base", "claude-code", "code-interpreter", "codex", "cursor", "mcp-gateway", "openclaw":
 		return true
 	default:
 		return false
@@ -440,6 +447,11 @@ func isDefaultSandboxTemplate(template string) bool {
 func (s *SandboxEnvInstanceService) resolveTemplateForCreate(ctx context.Context, env *backend.Env) (resolvedSandboxTemplate, error) {
 	if env == nil || env.GetImage() == "" || s.templateManager == nil {
 		return resolvedSandboxTemplate{Name: s.resolveTemplate(env)}, nil
+	}
+
+	template := deployConfigString(env.DeployConfig, "sandbox_template")
+	if strings.TrimSpace(template) != "" && isDefaultSandboxTemplate(template) {
+		return resolvedSandboxTemplate{Name: strings.TrimSpace(template)}, nil
 	}
 
 	cpu := deployConfigString(env.DeployConfig, "cpu")
