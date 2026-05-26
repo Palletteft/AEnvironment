@@ -38,6 +38,7 @@ from cli.extends.artifacts.artifacts_builder import (
     load_builder,
 )
 from cli.extends.storage.storage_manager import StorageContext, load_storage
+from cli.utils.build_codeurl_marker import record_remote_build_codeurl
 from cli.utils.cli_config import get_config_manager
 from aenv.build.core import BuildRequest
 from aenv.daemon.client import forward_build_to_daemon
@@ -551,6 +552,7 @@ def _run_remote_bot_build(
     # Persist the USS URL into config.json so `aenv push` can reuse it
     env_build_config["codeUrl"] = uss_url
     _save_env_config(env_build_config)
+    record_remote_build_codeurl(str(work_path), image_name, tag, uss_url)
     console.print()
 
     # Step 2: trigger remote build and stream logs

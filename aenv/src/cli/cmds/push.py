@@ -22,6 +22,7 @@ import click
 
 from cli.client.aenv_hub_client import AEnvHubClient, AEnvHubError, EnvStatus
 from cli.extends.storage.storage_manager import StorageContext, load_storage
+from cli.utils.build_codeurl_marker import should_reuse_remote_build_codeurl
 
 
 @click.command()
@@ -80,16 +81,38 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
             raise click.Abort()
         _warn_mutable_image_artifacts(meta_data)
 
-    # If buildConfig.type is "remote", the code was already uploaded to USS
-    # during `aenv build`, so we can reuse the stored codeUrl directly.
+    # Default push uploads current source. Only reuse codeUrl when it was just
+    # produced by a matching remote build and the source has not changed since.
     build_type = meta_data.get("buildConfig", {}).get("type")
     existing_code_url = meta_data.get("codeUrl", "")
+    directory = work_dir if work_dir else os.getcwd()
+    should_reuse_code_url = False
     if build_type == "remote" and existing_code_url:
-        click.echo(f"ℹ️  Remote build detected, reusing existing codeUrl: {existing_code_url}")
-    else:
+        should_reuse_code_url, reuse_reason = should_reuse_remote_build_codeurl(
+            directory,
+            env_name,
+            version,
+            existing_code_url,
+        )
+        if should_reuse_code_url:
+            click.echo(
+                "ℹ️  Reusing codeUrl from the latest remote build: "
+                f"{existing_code_url}"
+            )
+        else:
+            click.echo(
+                "ℹ️  Existing codeUrl will not be reused "
+                f"({reuse_reason}); uploading current source."
+            )
+
+    if not should_reuse_code_url:
         storage = load_storage()
-        infos = {"name": env_name, "version": version, "tag": tag, "use_gitlab": use_gitlab}
-        directory = work_dir if work_dir else os.getcwd()
+        infos = {
+            "name": env_name,
+            "version": version,
+            "tag": tag,
+            "use_gitlab": use_gitlab,
+        }
         ctx = StorageContext(src_url=directory, infos=infos)
 
         store_response = storage.upload(ctx)
@@ -98,7 +121,7 @@ def push(work_dir, dry_run, force, version, tag, use_gitlab):
             click.echo("❌Upload failed......")
             raise click.Abort()
         meta_data["codeUrl"] = store_response.dest_url
-    
+
     # Add GitLab metadata if requested
     if use_gitlab and tag:
         meta_data["codeType"] = "git"
